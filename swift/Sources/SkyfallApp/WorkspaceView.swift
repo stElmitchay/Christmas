@@ -132,9 +132,9 @@ struct WorkspaceView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.orange)
                     }
-                    Toggle("Auto-lock 10s", isOn: $workspace.autoLockAwayEnabled)
+                    Toggle("Away 5s", isOn: $workspace.autoLockAwayEnabled)
                         .toggleStyle(.switch).tint(.teal)
-                        .help("Locks your Mac automatically if camera cannot see you at your desk for 10 seconds (5s warning first).")
+                        .help("Covers screen after 5s away and reveals automatically when you sit back down (or OS Locks in Desk settings).")
                     if workspace.mlModelLoaded {
                         Toggle("ML Gestures", isOn: $workspace.useTrainedMLGestures)
                             .toggleStyle(.switch).tint(.teal)
@@ -175,11 +175,11 @@ struct WorkspaceView: View {
             }
             Text("·").foregroundStyle(.secondary)
             if let away = workspace.awayCountdown {
-                Text("LOCK IN \(Int(ceil(away)))s")
+                Text("\(workspace.awayMode == .privacyVeil ? "VEIL" : "LOCK") IN \(Int(ceil(away)))s")
                     .font(.caption2.monospaced().weight(.bold))
                     .foregroundStyle(.orange)
             } else {
-                Text(workspace.operatorPresent ? "SEATED" : "AWAY")
+                Text(workspace.operatorPresent ? "SEATED (\(workspace.detectedFaceCount))" : "AWAY")
                     .font(.caption2.monospaced().weight(.semibold))
                     .foregroundStyle(workspace.operatorPresent ? .white : .orange)
             }
@@ -192,10 +192,22 @@ struct WorkspaceView: View {
     private var ghostShieldStrip: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("GHOST SHIELD · SYNTHETIC REPLAY")
+                Text("GHOST SHIELD · LIVE PRESENCE & SYNTHETIC REPLAY")
                     .font(.caption.monospaced().weight(.bold))
                     .foregroundStyle(frost)
                 Spacer()
+                Picker("Away mode", selection: $workspace.awayMode) {
+                    ForEach(AwayProtectionMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 155)
+                Toggle("2nd-person shield", isOn: $workspace.liveBystanderShieldEnabled)
+                    .toggleStyle(.switch).controlSize(.mini).tint(.teal)
+                    .help("Raises Ghost Shield LIVE when a second person appears in camera view (manual owner restore required).")
+            }
+            HStack(spacing: 8) {
                 Picker("Walk", selection: $workspace.selectedScenario) {
                     ForEach(GhostShieldScenario.allCases) { scenario in
                         Text(scenario.rawValue).tag(scenario)
@@ -213,6 +225,9 @@ struct WorkspaceView: View {
                     workspace.runComparisonDryRun()
                 }
                 .buttonStyle(.bordered)
+                Spacer()
+                Text("Note: Veil auto-reveals on return; real macOS OS Lock requires Touch ID/password.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             if !workspace.comparisonSummaries.isEmpty {
                 HStack(spacing: 10) {
@@ -477,10 +492,12 @@ private struct RoomSceneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("CROSS-ROOM SIGNAL · ARMED PRESETS", systemImage: "figure.wave")
+                Label("CROSS-ROOM SIGNAL · LIVE BODY POSE & ARMED PRESETS", systemImage: "figure.wave")
                     .font(.caption.monospaced().weight(.bold))
                     .foregroundStyle(frost)
                 Spacer()
+                Toggle("Live Body Pose", isOn: $workspace.liveBodyPoseEnabled)
+                    .toggleStyle(.switch).controlSize(.mini).tint(.teal)
                 if let until = workspace.armedUntil {
                     TimelineView(.periodic(from: .now, by: 1)) { clock in
                         let left = max(0, Int(ceil(until.timeIntervalSince(clock.date))))
@@ -544,26 +561,51 @@ private struct RoomSceneView: View {
                 .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("2. SYNTHETIC POSE REPLAY (TORSO-NORMALIZED FILTER)")
-                    .font(.caption2.monospaced().weight(.semibold))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    ForEach(CrossRoomScenario.allCases) { scenario in
-                        Button(scenario.rawValue) {
-                            workspace.runCrossRoomScenario(scenario)
+            // Live body pose camera preview + synthetic pose replay controls
+            HStack(spacing: 12) {
+                ZStack(alignment: .bottomLeading) {
+                    if let frame = workspace.frame {
+                        Image(decorative: frame.image, scale: 1).resizable()
+                        if let body = workspace.liveBodyPose {
+                            BodyPoseOverlay(pose: body)
                         }
-                        .buttonStyle(.bordered)
-                        .disabled(workspace.crossRoomRunning)
+                    } else {
+                        Color.black.opacity(0.4)
                     }
+                    Text(workspace.liveBodyPose.map { "LIVE · \($0.personCount) body · \(assessmentLabel)" } ?? "LIVE BODY POSE OFF")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .padding(6)
                 }
-                Text("Assessment: \(assessmentLabel)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(frost)
+                .frame(width: 240, height: 120)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(frost.opacity(0.3)))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("2. LIVE CROSS-ROOM SIGNAL OR SYNTHETIC REPLAY")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("Step back so shoulders & hips show, arm a preset, try a wide stretch (ignored), then hold ONE arm straight up for 1.2s.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        ForEach(CrossRoomScenario.allCases) { scenario in
+                            Button(scenario.rawValue) {
+                                workspace.runCrossRoomScenario(scenario)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(workspace.crossRoomRunning)
+                        }
+                    }
+                    Text("Status: \(assessmentLabel)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(frost)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("RECENT POLICY RECEIPTS")
@@ -599,6 +641,39 @@ private struct RoomSceneView: View {
         case .ordinaryStretchIgnored: "Ordinary stretch ignored"
         case .rejectedCropped: "Cropped upper body rejected"
         case .rejectedAmbiguousGroup: "Ambiguous group rejected"
+        }
+    }
+}
+
+private struct BodyPoseOverlay: View {
+    let pose: BodyPoseSample
+
+    var body: some View {
+        Canvas { context, size in
+            func pt(_ p: CGPoint?) -> CGPoint? {
+                p.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
+            }
+            let pairs: [(CGPoint?, CGPoint?)] = [
+                (pose.leftShoulder, pose.rightShoulder),
+                (pose.leftHip, pose.rightHip),
+                (pose.leftShoulder, pose.leftHip),
+                (pose.rightShoulder, pose.rightHip),
+                (pose.leftShoulder, pose.leftWrist),
+                (pose.rightShoulder, pose.rightWrist)
+            ]
+            var path = Path()
+            for (a, b) in pairs {
+                if let pa = pt(a), let pb = pt(b) {
+                    path.move(to: pa)
+                    path.addLine(to: pb)
+                }
+            }
+            context.stroke(path, with: .color(frost), lineWidth: 2.5)
+            for raw in [pose.leftShoulder, pose.rightShoulder, pose.leftHip, pose.rightHip, pose.leftWrist, pose.rightWrist] {
+                if let p = pt(raw) {
+                    context.fill(Path(ellipseIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)), with: .color(.white))
+                }
+            }
         }
     }
 }

@@ -16,6 +16,10 @@ struct HandFrame: Sendable {
     let ignoredBystanderCount: Int
     /// True when a foreground seated face or foreground desk hand is visible (no biometrics/identity).
     let operatorPresent: Bool
+    /// Number of faces visible in frame (0 = away, 1 = seated alone, 2+ = second person in view).
+    let faceCount: Int
+    /// Live body pose sample for Scene 4 cross-room control when body-pose mode is enabled.
+    let bodyPose: BodyPoseSample?
 
     init(
         image: CGImage,
@@ -24,7 +28,9 @@ struct HandFrame: Sendable {
         operatorPalmPx: CGFloat? = nil,
         foregroundHandCount: Int = 0,
         ignoredBystanderCount: Int = 0,
-        operatorPresent: Bool = true
+        operatorPresent: Bool = true,
+        faceCount: Int = 1,
+        bodyPose: BodyPoseSample? = nil
     ) {
         self.image = image
         self.points = points
@@ -33,6 +39,8 @@ struct HandFrame: Sendable {
         self.foregroundHandCount = foregroundHandCount
         self.ignoredBystanderCount = ignoredBystanderCount
         self.operatorPresent = operatorPresent
+        self.faceCount = faceCount
+        self.bodyPose = bodyPose
     }
 
     var tip: CGPoint? { points[.indexTip] }
@@ -182,15 +190,25 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private let context = CIContext()
     private let hands = VNDetectHumanHandPoseRequest()
     private let faces = VNDetectFaceRectanglesRequest()
+    private let bodyPoses = VNDetectHumanBodyPoseRequest()
     private var lastFrame = 0.0
     private var lastPresenceCheck = 0.0
+    private var lastBodyCheck = 0.0
     private var cachedFacePresent = false
+    private var cachedFaceCount = 0
+    private var bodyPoseEnabled = false
     private var deliver: (@MainActor @Sendable (HandFrame?) -> Void)?
     private var proximityFilter = OperatorProximityFilter(minPalmPx: 68)
 
     func setMinOperatorPalmPx(_ px: CGFloat) {
         queue.async {
             self.proximityFilter.minPalmPx = max(44, min(160, px))
+        }
+    }
+
+    func setBodyPoseEnabled(_ enabled: Bool) {
+        queue.async {
+            self.bodyPoseEnabled = enabled
         }
     }
 
@@ -251,12 +269,19 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         let height = CGFloat(image.height)
         var candidates: [OperatorProximityFilter.Candidate] = []
         let handler = VNImageRequestHandler(cgImage: image)
-        let checkFace = (now - lastPresenceCheck >= 0.5)
+        let checkFace = (now - lastPresenceCheck >= 0.45)
+        let checkBody = bodyPoseEnabled && (now - lastBodyCheck >= 0.10)
         var requests: [VNRequest] = [hands]
         if checkFace {
             lastPresenceCheck = now
             requests.append(faces)
         }
+        if checkBody {
+            lastBodyCheck = now
+            requests.append(bodyPoses)
+        }
+
+        var bodySample: BodyPoseSample?
         if (try? handler.perform(requests)) != nil {
             if let observations = hands.results {
                 for obs in observations {
@@ -272,8 +297,36 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 }
             }
             if checkFace {
+                let detectedFaces = faces.results ?? []
+                cachedFaceCount = detectedFaces.count
                 // Seated foreground face (>= 11% frame height) — ignores distant passers-by
-                cachedFacePresent = (faces.results ?? []).contains { $0.boundingBox.height >= 0.11 }
+                cachedFacePresent = detectedFaces.contains { $0.boundingBox.height >= 0.11 }
+            }
+            if checkBody, let bodyObs = bodyPoses.results {
+                func pt(_ dict: [VNHumanBodyPoseObservation.JointName: VNRecognizedPoint],
+                        _ name: VNHumanBodyPoseObservation.JointName) -> CGPoint? {
+                    guard let p = dict[name], p.confidence >= 0.3,
+                          (0...1).contains(p.x), (0...1).contains(p.y) else { return nil }
+                    return CGPoint(x: p.x, y: 1 - p.y)
+                }
+                if let first = bodyObs.first, let pts = try? first.recognizedPoints(.all) {
+                    bodySample = BodyPoseSample(
+                        time: now,
+                        leftShoulder: pt(pts, .leftShoulder),
+                        rightShoulder: pt(pts, .rightShoulder),
+                        leftHip: pt(pts, .leftHip),
+                        rightHip: pt(pts, .rightHip),
+                        leftWrist: pt(pts, .leftWrist),
+                        rightWrist: pt(pts, .rightWrist),
+                        personCount: bodyObs.count
+                    )
+                } else {
+                    bodySample = BodyPoseSample(
+                        time: now, leftShoulder: nil, rightShoulder: nil,
+                        leftHip: nil, rightHip: nil, leftWrist: nil, rightWrist: nil,
+                        personCount: 0
+                    )
+                }
             }
         }
 
@@ -286,7 +339,9 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             operatorPalmPx: selected.operatorPalmPx,
             foregroundHandCount: selected.foregroundCount,
             ignoredBystanderCount: selected.ignoredCount,
-            operatorPresent: present
+            operatorPresent: present,
+            faceCount: cachedFaceCount,
+            bodyPose: bodySample
         )
         Task { @MainActor in deliver(frame) }
     }

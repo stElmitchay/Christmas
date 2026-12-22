@@ -4,46 +4,98 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 
+enum AwayProtectionMode: String, CaseIterable, Identifiable, Sendable {
+    /// Covers all displays with Ghost Shield after 5s away and automatically lifts the veil when you sit back down.
+    /// Honest privacy veil — not OS authentication.
+    case privacyVeil = "Veil (auto-reveal)"
+    /// Locks macOS via Control-Command-Q after 5s away (requires Touch ID / password to unlock; macOS blocks auto-unlock).
+    case osLock = "OS Lock (Touch ID)"
+
+    var id: String { rawValue }
+}
+
 enum WalkAwayAction: Sendable, Equatable {
     case none
     case warning(secondsRemaining: Double)
-    case lockNow
+    case activateAwayVeil
+    case autoRestoreVeil
+    case lockOSNow
 }
 
-/// Pure deterministic walk-away auto-lock tracker.
-/// Requires seeing the operator seated at least once before arming; starts warning after 5s absent
-/// and triggers Mac lock after 10s continuous absence, followed by a 15s post-lock cooldown.
+/// Pure deterministic 5-second walk-away presence tracker.
+/// - Arms only after confirming the operator is seated at least once.
+/// - Warns at 2.5s absent, acts at 5.0s continuous absence.
+/// - In `privacyVeil` mode: raises Ghost Shield at 5s and automatically lifts it once the operator sits back down
+///   steadily for 0.6s (only when veiled by absence — NEVER auto-lifts a manual or bystander-triggered veil!).
+/// - In `osLock` mode: locks macOS via ⌃⌘Q at 5s (requires Touch ID / password; enforces 15s post-lock cooldown).
 struct WalkAwayTracker: Sendable {
     var enabled: Bool = true
-    var timeoutSeconds: Double = 10.0
-    var warningStartSeconds: Double = 5.0
+    var mode: AwayProtectionMode = .privacyVeil
+    var timeoutSeconds: Double = 5.0
+    var warningStartSeconds: Double = 2.5
+    var returnConfirmSeconds: Double = 0.6
     var postLockCooldownSeconds: Double = 15.0
 
     private(set) var hasSeenOperator = false
     private(set) var absentSeconds: Double = 0
     private(set) var warningRemaining: Double?
+    private(set) var veiledByAbsence = false
+
     private var absentSince: Double?
+    private var returnedSince: Double?
     private var cooldownUntil: Double = 0
 
     mutating func reset() {
         hasSeenOperator = false
         absentSeconds = 0
         warningRemaining = nil
+        veiledByAbsence = false
         absentSince = nil
+        returnedSince = nil
+    }
+
+    mutating func markManualRestore(at time: Double) {
+        veiledByAbsence = false
+        absentSince = nil
+        absentSeconds = 0
+        warningRemaining = nil
+        returnedSince = nil
+        cooldownUntil = time + 5.0
     }
 
     mutating func cancelWarning(at time: Double) {
         absentSince = nil
         absentSeconds = 0
         warningRemaining = nil
-        cooldownUntil = time + 10.0
+        cooldownUntil = time + 8.0
     }
 
-    mutating func update(operatorPresent: Bool, at time: Double) -> WalkAwayAction {
+    mutating func update(operatorPresent: Bool, secondPersonDetected: Bool = false, at time: Double) -> WalkAwayAction {
         guard enabled else {
             absentSince = nil
             absentSeconds = 0
             warningRemaining = nil
+            returnedSince = nil
+            return .none
+        }
+
+        // If currently covered by an away-veil, auto-restore once operator sits back down steadily (and no bystander!)
+        if veiledByAbsence {
+            if operatorPresent && !secondPersonDetected {
+                if returnedSince == nil { returnedSince = time }
+                if time - (returnedSince ?? time) >= returnConfirmSeconds {
+                    veiledByAbsence = false
+                    returnedSince = nil
+                    absentSince = nil
+                    absentSeconds = 0
+                    warningRemaining = nil
+                    hasSeenOperator = true
+                    cooldownUntil = time + 2.0
+                    return .autoRestoreVeil
+                }
+            } else {
+                returnedSince = nil
+            }
             return .none
         }
 
@@ -52,10 +104,11 @@ struct WalkAwayTracker: Sendable {
             absentSince = nil
             absentSeconds = 0
             warningRemaining = nil
+            returnedSince = nil
             return .none
         }
 
-        // Never lock before confirming the operator sat down at least once, or during post-lock cooldown
+        // Never trigger before confirming operator sat down at least once, or during cooldown
         guard hasSeenOperator, time >= cooldownUntil else {
             warningRemaining = nil
             return .none
@@ -67,12 +120,19 @@ struct WalkAwayTracker: Sendable {
         absentSeconds = max(0, time - (absentSince ?? time))
 
         if absentSeconds >= timeoutSeconds {
-            hasSeenOperator = false
             absentSince = nil
             absentSeconds = 0
             warningRemaining = nil
-            cooldownUntil = time + postLockCooldownSeconds
-            return .lockNow
+            switch mode {
+            case .privacyVeil:
+                veiledByAbsence = true
+                returnedSince = nil
+                return .activateAwayVeil
+            case .osLock:
+                hasSeenOperator = false
+                cooldownUntil = time + postLockCooldownSeconds
+                return .lockOSNow
+            }
         }
 
         if absentSeconds >= warningStartSeconds {
@@ -93,41 +153,43 @@ enum MacScreenLocker {
     static func lockScreen(poster: AirInputPosting) -> (success: Bool, method: String) {
         if poster.isTrusted {
             poster.postShortcut(.lockScreen)
-            return (true, "Locked Mac (⌃⌘Q)")
+            return (true, "Locked Mac (⌃⌘Q · unlock with Touch ID/password)")
         }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
         proc.arguments = ["displaysleepnow"]
         do {
             try proc.run()
-            return (true, "Display slept (pmset fallback — enable Accessibility for instant ⌃⌘Q lock)")
+            return (true, "Display slept (pmset fallback)")
         } catch {
             return (false, "Could not lock Mac: \(error.localizedDescription)")
         }
     }
 }
 
-/// Floating countdown warning shown during the final 5 seconds before walk-away auto-lock.
+/// Floating countdown warning shown briefly before 5s walk-away veil or lock.
 @MainActor
 final class AwayWarningOverlay: ObservableObject {
     @Published private(set) var secondsRemaining: Double?
+    @Published private(set) var mode: AwayProtectionMode = .privacyVeil
     private var panel: OverlayPanel?
     var onCancel: () -> Void = {}
 
-    func update(secondsRemaining: Double?) {
+    func update(secondsRemaining: Double?, mode: AwayProtectionMode) {
         self.secondsRemaining = secondsRemaining
+        self.mode = mode
         guard let secondsRemaining, secondsRemaining > 0 else {
             hide()
             return
         }
         if panel == nil {
             let view = EventForwardingHostingView(rootView: AwayWarningBanner(overlay: self))
-            let p = OverlayPanel(content: view, frame: CGRect(x: 0, y: 0, width: 340, height: 52))
+            let p = OverlayPanel(content: view, frame: CGRect(x: 0, y: 0, width: 350, height: 52))
             p.level = .screenSaver
             panel = p
         }
         if let panel, let area = NSScreen.main?.visibleFrame {
-            panel.setFrame(NSRect(x: area.midX - 170, y: area.maxY - 96, width: 340, height: 52), display: true)
+            panel.setFrame(NSRect(x: area.midX - 175, y: area.maxY - 96, width: 350, height: 52), display: true)
             if !panel.isVisible { panel.orderFrontRegardless() }
         }
     }
@@ -142,18 +204,18 @@ private struct AwayWarningBanner: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "lock.shield.fill")
+            Image(systemName: overlay.mode == .privacyVeil ? "shield.lefthalf.filled" : "lock.shield.fill")
                 .font(.title3)
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Away from desk")
                     .font(.callout.weight(.bold))
-                Text(String(format: "Locking Mac in %.0fs…", ceil(overlay.secondsRemaining ?? 0)))
+                Text(String(format: "%@ in %.0fs…", overlay.mode == .privacyVeil ? "Veiling screen" : "Locking Mac", ceil(overlay.secondsRemaining ?? 0)))
                     .font(.caption.monospaced())
                     .foregroundStyle(.orange)
             }
             Spacer()
-            Button("Stay unlocked") { overlay.onCancel() }
+            Button("Stay active") { overlay.onCancel() }
                 .buttonStyle(.borderedProminent)
                 .tint(.teal)
                 .controlSize(.small)

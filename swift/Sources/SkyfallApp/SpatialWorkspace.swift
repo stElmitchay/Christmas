@@ -71,7 +71,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var livePrediction: GesturePrediction?
     @Published private(set) var lastMLAction: String = ""
 
-    // Walk-away presence auto-lock (>10s absent -> lock Mac)
+    // Walk-away presence guard (5s away -> Ghost Shield Veil with auto-reveal on sit-back-down, or OS Lock ⌃⌘Q)
     @Published var autoLockAwayEnabled = true {
         didSet {
             walkAway.enabled = autoLockAwayEnabled
@@ -81,8 +81,19 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             }
         }
     }
+    @Published var awayMode: AwayProtectionMode = .privacyVeil {
+        didSet { walkAway.mode = awayMode }
+    }
+    /// Scene 1 live shoulder-surfing guard: raises Ghost Shield LIVE if a 2nd person appears in camera view.
+    @Published var liveBystanderShieldEnabled = false
+    /// Scene 4 live cross-room body pose detector toggle.
+    @Published var liveBodyPoseEnabled = false {
+        didSet { camera.setBodyPoseEnabled(liveBodyPoseEnabled) }
+    }
     @Published private(set) var operatorPresent = true
+    @Published private(set) var detectedFaceCount = 0
     @Published private(set) var awayCountdown: Double?
+    @Published private(set) var liveBodyPose: BodyPoseSample?
     @Published private(set) var opening = false
     @Published private(set) var result: String?
     @Published private(set) var page = WorkspacePage.apps
@@ -123,6 +134,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private let airOverlay = AirControlOverlay()
     private let awayOverlay = AwayWarningOverlay()
     private var walkAway = WalkAwayTracker()
+    private var liveCrossRoomDetector = CrossRoomDetector()
+    private var bystanderStreak = 0
     private var tcnModel: TCNGestureModel?
     private var liveExtractor = GestureFeatureExtractor()
     private var mlGate = LiveGestureTriggerGate(confidenceThreshold: 0.72, requiredConsecutive: 3, cooldownSeconds: 1.1, requiredNeutralFrames: 2)
@@ -239,6 +252,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             veil.didRestore = { [weak self] in
                 guard let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
+                self.walkAway.markManualRestore(at: now)
                 if self.router.shieldActive {
                     let event = ChristmasEvent(
                         sessionID: "manual-control",
@@ -509,7 +523,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         _ = router.ingest(event, now: now)
         if router.armedPreset != nil {
             armedUntil = Date().addingTimeInterval(durationSeconds)
-            result = "Armed \(selectedRoomPreset.rawValue) for \(Int(durationSeconds))s"
+            liveBodyPoseEnabled = true
+            liveCrossRoomDetector.reset()
+            result = "Armed \(selectedRoomPreset.rawValue) for \(Int(durationSeconds))s · Live body pose active"
         } else {
             result = router.receipts.first?.reason ?? "Could not arm preset"
         }
@@ -689,6 +705,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     func switchPage(_ destination: WorkspacePage) {
         guard !veil.active, !opening else { return }
         page = destination
+        // Auto-enable live Vision body pose on Room tab (or while a room preset is armed)
+        liveBodyPoseEnabled = (destination == .room) || (armedUntil != nil)
         pinch = PinchSelector()
         inputAfter = ProcessInfo.processInfo.systemUptime + 0.3
         selected = nil
@@ -765,10 +783,14 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         liveOperatorPalmPx = sample.operatorPalmPx
         ignoredBystanders = sample.ignoredBystanderCount
         operatorPresent = sample.operatorPresent
+        detectedFaceCount = sample.faceCount
+        liveBodyPose = sample.bodyPose
+        let secondPerson = sample.faceCount >= 2
 
-        // Walk-away presence guard: lock Mac after 10s continuous absence (warns at 5s)
-        if !veil.active && router.state != .stopped {
-            switch walkAway.update(operatorPresent: sample.operatorPresent, at: sample.timestamp) {
+        // 1. Walk-away 5s guard: Veil + auto-reveal when you sit back down (or real OS Lock ⌃⌘Q)
+        // Runs even while veiled by absence so sitting back down automatically lifts the away veil!
+        if router.state != .stopped && (!veil.active || walkAway.veiledByAbsence) {
+            switch walkAway.update(operatorPresent: sample.operatorPresent, secondPersonDetected: secondPerson, at: sample.timestamp) {
             case .none:
                 if awayCountdown != nil {
                     awayCountdown = nil
@@ -776,20 +798,94 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 }
             case let .warning(rem):
                 awayCountdown = rem
-                awayOverlay.update(secondsRemaining: rem)
-            case .lockNow:
+                awayOverlay.update(secondsRemaining: rem, mode: awayMode)
+            case .activateAwayVeil:
+                awayCountdown = nil
+                awayOverlay.hide()
+                airControl.reset()
+                airOverlay.hide()
+                speaker.stop()
+                interruptAssistant()
+                // Keep camera running so sitting back down automatically reveals displays!
+                veil.cover(mode: .live, reason: "Away >5s · Sit back down to unlock automatically", leadTime: nil)
+                result = "Away >5s · Ghost Shield active (auto-reveals when you return)"
+                return
+            case .autoRestoreVeil:
+                if veil.active {
+                    veil.restore()
+                }
+                result = "Welcome back · displays revealed automatically"
+                return
+            case .lockOSNow:
                 awayCountdown = nil
                 awayOverlay.hide()
                 airControl.reset()
                 airOverlay.hide()
                 speaker.stop()
                 let outcome = MacScreenLocker.lockScreen(poster: airControl.poster)
-                result = "Walk-away (>10s): \(outcome.method)"
+                result = "Away >5s: \(outcome.method)"
                 return
             }
         } else if awayCountdown != nil {
             awayCountdown = nil
             awayOverlay.hide()
+        }
+
+        // If veiled right now (manual, approach, or away), do not run pointer/gesture/room actions
+        if veil.active { return }
+
+        // 2. Scene 1 Live Shoulder-Surf / 2nd-Person Ghost Shield (requires owner click to restore)
+        if liveBystanderShieldEnabled && router.state != .stopped {
+            if secondPerson {
+                bystanderStreak += 1
+                if bystanderStreak >= 6 { // ~0.2s sustained 2nd face detection
+                    bystanderStreak = 0
+                    let event = ChristmasEvent(
+                        sessionID: "live-presence",
+                        sequence: nextManualSequence(),
+                        source: .roomCamera,
+                        mode: .live,
+                        captureTime: sample.timestamp,
+                        receiptTime: sample.timestamp,
+                        expiresAt: sample.timestamp + 2.0,
+                        confidence: 0.90,
+                        payload: .manualShield
+                    )
+                    let effect = router.ingest(event, now: sample.timestamp)
+                    if case .activateVeil = effect {
+                        applyEffect(.activateVeil(mode: .live, reason: "Second person detected behind desk", leadTime: nil))
+                        return
+                    }
+                }
+            } else {
+                bystanderStreak = 0
+            }
+        } else {
+            bystanderStreak = 0
+        }
+
+        // 3. Scene 4 Live Cross-Room Body Pose (real VNDetectHumanBodyPoseRequest -> CrossRoomDetector -> Policy Router)
+        if liveBodyPoseEnabled, !crossRoomRunning, let body = sample.bodyPose, router.state != .stopped {
+            let assessment = liveCrossRoomDetector.update(body)
+            crossRoomAssessment = assessment
+            if case let .triggered(hold, height) = assessment {
+                let event = ChristmasEvent(
+                    sessionID: "live-room-pose",
+                    sequence: nextManualSequence(),
+                    source: .roomCamera,
+                    mode: .live,
+                    captureTime: sample.timestamp,
+                    receiptTime: sample.timestamp,
+                    expiresAt: sample.timestamp + 2.0,
+                    confidence: 0.92,
+                    payload: .crossRoomSignal(preset: selectedRoomPreset, holdSeconds: hold, torsoNormalizedHeight: height)
+                )
+                let effect = router.ingest(event, now: sample.timestamp)
+                applyEffect(effect)
+                if effect == .none, let reason = router.receipts.first?.reason {
+                    result = "Live pose: \(reason)"
+                }
+            }
         }
 
         if gestureRecorder.recording {

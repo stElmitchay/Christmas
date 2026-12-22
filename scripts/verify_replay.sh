@@ -444,28 +444,43 @@ do {
     check(gate.observe(hi, at: 3.5) == .desktopLeft,
           "Task 05: LiveGestureTriggerGate rearms cleanly after 2 neutral frames and cooldown")
 
-    // 9b. WalkAwayTracker: never locks before seeing operator, warns at 5s, resets on return, locks at 10s with cooldown
+    // 9b. WalkAwayTracker: 5s privacy veil + auto-restore on return (blocked if 2nd person present) + OS Lock mode
     var away = WalkAwayTracker()
     check(away.update(operatorPresent: false, at: 1.0) == .none &&
           away.update(operatorPresent: false, at: 20.0) == .none,
-          "Auto-Lock: Never locks before seeing operator seated at least once")
+          "Away 5s: Never activates before seeing operator seated at least once")
     check(away.update(operatorPresent: true, at: 21.0) == .none,
-          "Auto-Lock: Arms once seated operator is seen")
+          "Away 5s: Arms once seated operator is seen")
     check(away.update(operatorPresent: false, at: 22.0) == .none &&
-          away.update(operatorPresent: false, at: 26.0) == .none,
-          "Auto-Lock: Stays silent for first 4.9s of absence")
-    let warn = away.update(operatorPresent: false, at: 27.5)
+          away.update(operatorPresent: false, at: 24.0) == .none,
+          "Away 5s: Stays silent for first 2.4s of absence")
+    let warn = away.update(operatorPresent: false, at: 25.0)
     var warned = false
-    if case let .warning(rem) = warn { warned = rem > 4.0 && rem < 5.0 }
-    check(warned, "Auto-Lock: Emits countdown warning after 5s absent")
-    check(away.update(operatorPresent: true, at: 29.0) == .none && away.absentSeconds == 0,
-          "Auto-Lock: Returning before 10s cleanly cancels countdown")
+    if case let .warning(rem) = warn { warned = rem > 1.5 && rem < 2.5 }
+    check(warned, "Away 5s: Emits countdown warning after 2.5s absent")
+    check(away.update(operatorPresent: true, at: 26.0) == .none && away.absentSeconds == 0,
+          "Away 5s: Returning before 5s cleanly cancels countdown")
     _ = away.update(operatorPresent: false, at: 30.0)
-    check(away.update(operatorPresent: false, at: 40.0) == .lockNow,
-          "Auto-Lock: Triggers Mac lock at 10s continuous absence")
-    check(away.update(operatorPresent: false, at: 41.0) == .none &&
-          away.update(operatorPresent: false, at: 52.0) == .none,
-          "Auto-Lock: Enforces post-lock cooldown and requires operator return before re-arming")
+    check(away.update(operatorPresent: false, at: 35.0) == .activateAwayVeil && away.veiledByAbsence,
+          "Away 5s: Activates Ghost Shield veil at 5.0s continuous absence")
+    // Auto-restore blocked if a second person is in view
+    check(away.update(operatorPresent: true, secondPersonDetected: true, at: 36.0) == .none &&
+          away.update(operatorPresent: true, secondPersonDetected: true, at: 37.0) == .none,
+          "Away 5s: Does NOT auto-reveal veil while a second person is visible")
+    // Auto-restore succeeds once operator sits back down alone for 0.6s
+    check(away.update(operatorPresent: true, secondPersonDetected: false, at: 38.0) == .none,
+          "Away 5s: Waits 0.6s steady return before lifting veil")
+    check(away.update(operatorPresent: true, secondPersonDetected: false, at: 38.7) == .autoRestoreVeil && !away.veiledByAbsence,
+          "Away 5s: Automatically lifts away veil when operator sits back down")
+
+    // OS Lock mode locks at 5s and enforces 15s cooldown (never claims auto-unlock)
+    var osAway = WalkAwayTracker(mode: .osLock)
+    _ = osAway.update(operatorPresent: true, at: 1.0)
+    _ = osAway.update(operatorPresent: false, at: 2.0)
+    check(osAway.update(operatorPresent: false, at: 7.0) == .lockOSNow,
+          "Away 5s (OS Lock mode): Triggers macOS ⌃⌘Q lock at 5.0s absence")
+    check(osAway.update(operatorPresent: false, at: 15.0) == .none,
+          "Away 5s (OS Lock mode): Enforces post-lock cooldown and requires operator return")
 }
 
 print("==> Summary: \(passed) passed, \(failed) failed")
