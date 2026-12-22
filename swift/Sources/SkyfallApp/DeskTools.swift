@@ -38,11 +38,21 @@ enum DeskTool: String {
 }
 
 @MainActor
+final class VeilStatusModel: ObservableObject {
+    @Published var mode: EvidenceMode = .live
+    @Published var reason: String = "Manual Ghost Shield"
+    @Published var leadTime: Double?
+    @Published var screenCount: Int = 1
+    @Published var coverageComplete: Bool = true
+    @Published var authStatus: String = "Touch ID or enrolled owner face required"
+    @Published var authAlert: Bool = false
+    @Published var authenticating: Bool = false
+}
+
+@MainActor
 final class DisplayVeil: NSObject {
     private var covers: [OverlayPanel] = []
-    private(set) var mode: EvidenceMode = .live
-    private(set) var reason: String = "Manual Ghost Shield"
-    private(set) var leadTime: Double?
+    private let statusModel = VeilStatusModel()
     private(set) var connectedScreenCount = 0
     private(set) var coveredScreenCount = 0
 
@@ -51,10 +61,17 @@ final class DisplayVeil: NSObject {
     var didRestore: () -> Void = {}
     var onCoverageChange: ((Int, Int) -> Void)?
 
+    func updateAuthBanner(_ message: String, isAlert: Bool = false) {
+        if statusModel.authStatus != message { statusModel.authStatus = message }
+        if statusModel.authAlert != isAlert { statusModel.authAlert = isAlert }
+    }
+
     func cover(mode: EvidenceMode = .live, reason: String = "Manual Ghost Shield", leadTime: Double? = nil) {
-        self.mode = mode
-        self.reason = reason
-        self.leadTime = leadTime
+        statusModel.mode = mode
+        statusModel.reason = reason
+        statusModel.leadTime = leadTime
+        statusModel.authAlert = false
+        statusModel.authenticating = false
         guard !active else {
             refresh()
             return
@@ -71,26 +88,22 @@ final class DisplayVeil: NSObject {
     @objc private func refresh() {
         let screens = NSScreen.screens
         connectedScreenCount = screens.count
+        statusModel.screenCount = screens.count
+        statusModel.coverageComplete = !screens.isEmpty
         guard !screens.isEmpty else {
             coveredScreenCount = 0
             onCoverageChange?(0, 0)
             return
         }
         let previous = covers
-        let complete = screens.count > 0
         covers = screens.map { screen in
-            let root = VeilView(
-                mode: mode,
-                reason: reason,
-                leadTime: leadTime,
-                screenCount: screens.count,
-                coverageComplete: complete,
-                restore: { [weak self] in self?.restore() }
-            )
+            let root = VeilView(model: statusModel) { [weak self] in
+                self?.requestAuthenticatedRestore()
+            }
             let panel = OverlayPanel(content: EventForwardingHostingView(rootView: root), frame: screen.frame)
             panel.backgroundColor = .black
             panel.isOpaque = true
-            panel.level = .screenSaver
+            panel.level = statusModel.authenticating ? .floating : .screenSaver
             panel.setFrame(screen.frame, display: true)
             panel.orderFrontRegardless()
             return panel
@@ -100,50 +113,84 @@ final class DisplayVeil: NSObject {
         onCoverageChange?(connectedScreenCount, coveredScreenCount)
     }
 
-    func restore() {
+    /// Manual restore ALWAYS requires hardware-backed macOS Touch ID / password authentication
+    /// so a stranger cannot simply click a button to reveal your screen.
+    func requestAuthenticatedRestore() {
+        guard active, !statusModel.authenticating else { return }
+        statusModel.authenticating = true
+        statusModel.authAlert = false
+        statusModel.authStatus = "Waiting for Touch ID / Mac password…"
+        // Temporarily lower panel level so macOS SecurityAgent Touch ID dialog renders cleanly above the veil
+        covers.forEach { $0.level = .floating }
+        Task { @MainActor [weak self] in
+            let result = await OwnerAuthenticator.authenticate(
+                reason: "Verify you are the Mac owner to reveal displays"
+            )
+            guard let self else { return }
+            self.statusModel.authenticating = false
+            if result.granted {
+                self.restoreAuthorized()
+            } else {
+                self.covers.forEach { $0.level = .screenSaver }
+                self.statusModel.authAlert = true
+                self.statusModel.authStatus = "Verification failed — screen stays covered"
+            }
+        }
+    }
+
+    /// Lifts the veil ONLY after verified owner authentication (Touch ID or enrolled RAM-only owner face).
+    func restoreAuthorized() {
         guard active else { return }
         NotificationCenter.default.removeObserver(self)
         covers.forEach { $0.orderOut(nil) }
         covers = []
         coveredScreenCount = 0
+        statusModel.authenticating = false
         didRestore()
     }
 }
 
 private struct VeilView: View {
-    let mode: EvidenceMode
-    let reason: String
-    let leadTime: Double?
-    let screenCount: Int
-    let coverageComplete: Bool
-    let restore: () -> Void
+    @ObservedObject var model: VeilStatusModel
+    let requestUnlock: () -> Void
 
     var body: some View {
         VStack(spacing: 16) {
-            Text(mode.rawValue)
+            Text(model.mode.rawValue)
                 .font(.caption.monospaced().weight(.bold))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(.mint.opacity(0.16), in: Capsule())
                 .foregroundStyle(.mint)
-            Image(systemName: "shield.lefthalf.filled")
+            Image(systemName: model.authAlert ? "lock.trianglebadge.exclamationmark.fill" : "shield.lefthalf.filled")
                 .font(.system(size: 52))
-                .foregroundStyle(.mint)
+                .foregroundStyle(model.authAlert ? .orange : .mint)
             Text("Ghost Shield").font(.largeTitle.bold())
-            Text(reason).font(.title3).foregroundStyle(.primary)
-            if let leadTime {
+            Text(model.reason).font(.title3).foregroundStyle(.primary)
+            if let leadTime = model.leadTime {
                 Text(String(format: "Predicted lead time: %.1f s before desk entry", leadTime))
                     .font(.callout.monospaced())
                     .foregroundStyle(.mint)
             }
-            Text(coverageComplete
-                 ? "Covering \(screenCount) connected display\(screenCount == 1 ? "" : "s") · Mac remains unlocked · Screen capture suppressed"
+            Text(model.authStatus)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(model.authAlert ? Color.orange : Color.mint)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background((model.authAlert ? Color.orange : Color.mint).opacity(0.12), in: Capsule())
+            Text(model.coverageComplete
+                 ? "Covering \(model.screenCount) display\(model.screenCount == 1 ? "" : "s") · Owner verification required · Screen capture suppressed"
                  : "Coverage incomplete — do not treat veil as secure access control")
-                .foregroundStyle(coverageComplete ? Color.secondary : Color.orange)
-            Button("Restore displays", action: restore)
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
-                .tint(.teal)
+                .font(.caption)
+                .foregroundStyle(model.coverageComplete ? Color.secondary : Color.orange)
+            Button(action: requestUnlock) {
+                Label(model.authenticating ? "Authenticating…" : "Unlock with Touch ID / Password",
+                      systemImage: "touchid")
+            }
+            .controlSize(.large)
+            .buttonStyle(.borderedProminent)
+            .tint(.teal)
+            .disabled(model.authenticating)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(red: 0.02, green: 0.05, blue: 0.08))

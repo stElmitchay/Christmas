@@ -70,7 +70,12 @@ struct WalkAwayTracker: Sendable {
         cooldownUntil = time + 8.0
     }
 
-    mutating func update(operatorPresent: Bool, secondPersonDetected: Bool = false, at time: Double) -> WalkAwayAction {
+    mutating func update(
+        operatorPresent: Bool,
+        ownerRecognized: Bool,
+        secondPersonDetected: Bool = false,
+        at time: Double
+    ) -> WalkAwayAction {
         guard enabled else {
             absentSince = nil
             absentSeconds = 0
@@ -79,9 +84,10 @@ struct WalkAwayTracker: Sendable {
             return .none
         }
 
-        // If currently covered by an away-veil, auto-restore once operator sits back down steadily (and no bystander!)
+        // If currently covered by an away-veil, ONLY auto-reveal when the verified OWNER sits back down alone!
+        // An unrecognised person sitting down NEVER lifts the veil.
         if veiledByAbsence {
-            if operatorPresent && !secondPersonDetected {
+            if operatorPresent && ownerRecognized && !secondPersonDetected {
                 if returnedSince == nil { returnedSince = time }
                 if time - (returnedSince ?? time) >= returnConfirmSeconds {
                     veiledByAbsence = false

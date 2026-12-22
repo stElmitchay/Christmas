@@ -94,6 +94,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var detectedFaceCount = 0
     @Published private(set) var awayCountdown: Double?
     @Published private(set) var liveBodyPose: BodyPoseSample?
+    @Published private(set) var ownerEnrolledCount: Int = 0
+    @Published private(set) var lastOwnerMatch: OwnerMatchResult?
     @Published private(set) var opening = false
     @Published private(set) var result: String?
     @Published private(set) var page = WorkspacePage.apps
@@ -188,6 +190,23 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         awayCountdown = nil
         awayOverlay.hide()
         result = "Auto-lock cancelled · staying unlocked"
+    }
+
+    func enrollOwnerFace() {
+        guard let crop = frame?.faceCrop, detectedFaceCount == 1 else {
+            result = "Sit alone facing the camera, then click Enroll my face (RAM only)"
+            return
+        }
+        let count = camera.ownerMatcher.enroll(faceCrop: crop)
+        ownerEnrolledCount = count
+        result = "Enrolled owner face in RAM (\(count)/5) — only you can auto-reveal the veil (never saved to disk)"
+    }
+
+    func clearOwnerFace() {
+        camera.ownerMatcher.clear()
+        ownerEnrolledCount = 0
+        lastOwnerMatch = nil
+        result = "Cleared RAM-only owner face prints · Touch ID required to unlock veil"
     }
 
     func calibrateDeskDistance() {
@@ -400,7 +419,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     func restoreVeil() {
         if veil.active {
-            veil.restore()
+            // Never bypass owner authentication — manual restore ALWAYS prompts Touch ID / Mac password!
+            veil.requestAuthenticatedRestore()
         } else {
             let now = ProcessInfo.processInfo.systemUptime
             let event = ChristmasEvent(
@@ -629,7 +649,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             veil.cover(mode: mode, reason: reason, leadTime: leadTime)
             result = "\(reason) (\(mode.rawValue))"
         case .restoreVeil:
-            if veil.active { veil.restore() }
+            if veil.active { veil.restoreAuthorized() }
         case .stopAutomation:
             speaker.stop()
             armedUntil = nil
@@ -785,12 +805,34 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         operatorPresent = sample.operatorPresent
         detectedFaceCount = sample.faceCount
         liveBodyPose = sample.bodyPose
+        lastOwnerMatch = sample.ownerMatch
         let secondPerson = sample.faceCount >= 2
+        let ownerRecognized = (sample.ownerMatch?.matched == true)
 
-        // 1. Walk-away 5s guard: Veil + auto-reveal when you sit back down (or real OS Lock ⌃⌘Q)
-        // Runs even while veiled by absence so sitting back down automatically lifts the away veil!
+        // Update live security feedback directly on the Ghost Shield veil while covered
+        if veil.active {
+            if secondPerson {
+                veil.updateAuthBanner("Second person visible — auto-reveal blocked · Touch ID required", isAlert: true)
+            } else if sample.operatorPresent && sample.ownerMatch?.matched == false {
+                veil.updateAuthBanner("Unrecognised person detected — Touch ID required to reveal", isAlert: true)
+            } else if ownerEnrolledCount == 0 {
+                veil.updateAuthBanner("Touch ID required (enroll your face on Desk tab for owner auto-reveal)", isAlert: false)
+            } else if walkAway.veiledByAbsence {
+                veil.updateAuthBanner("Looking for enrolled owner face… or unlock with Touch ID", isAlert: false)
+            } else {
+                veil.updateAuthBanner("Owner Touch ID / password required to restore", isAlert: false)
+            }
+        }
+
+        // 1. Walk-away 5s guard: Veil + owner-verified auto-reveal (or real OS Lock ⌃⌘Q)
+        // Runs even while veiled by absence so ONLY the verified owner sitting back down lifts the veil!
         if router.state != .stopped && (!veil.active || walkAway.veiledByAbsence) {
-            switch walkAway.update(operatorPresent: sample.operatorPresent, secondPersonDetected: secondPerson, at: sample.timestamp) {
+            switch walkAway.update(
+                operatorPresent: sample.operatorPresent,
+                ownerRecognized: ownerRecognized,
+                secondPersonDetected: secondPerson,
+                at: sample.timestamp
+            ) {
             case .none:
                 if awayCountdown != nil {
                     awayCountdown = nil
@@ -806,15 +848,18 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 airOverlay.hide()
                 speaker.stop()
                 interruptAssistant()
-                // Keep camera running so sitting back down automatically reveals displays!
-                veil.cover(mode: .live, reason: "Away >5s · Sit back down to unlock automatically", leadTime: nil)
-                result = "Away >5s · Ghost Shield active (auto-reveals when you return)"
+                // Keep camera running so ONLY the verified enrolled owner sitting back down can auto-reveal!
+                let subtitle = ownerEnrolledCount > 0
+                    ? "Away >5s · Owner face recognition or Touch ID required"
+                    : "Away >5s · Touch ID required to unlock"
+                veil.cover(mode: .live, reason: subtitle, leadTime: nil)
+                result = "Away >5s · Ghost Shield active (owner verification required)"
                 return
             case .autoRestoreVeil:
                 if veil.active {
-                    veil.restore()
+                    veil.restoreAuthorized()
                 }
-                result = "Welcome back · displays revealed automatically"
+                result = "Owner recognised · displays unlocked automatically"
                 return
             case .lockOSNow:
                 awayCountdown = nil

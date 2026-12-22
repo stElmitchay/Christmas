@@ -444,42 +444,47 @@ do {
     check(gate.observe(hi, at: 3.5) == .desktopLeft,
           "Task 05: LiveGestureTriggerGate rearms cleanly after 2 neutral frames and cooldown")
 
-    // 9b. WalkAwayTracker: 5s privacy veil + auto-restore on return (blocked if 2nd person present) + OS Lock mode
+    // 9b. WalkAwayTracker: 5s privacy veil + STRICT owner-only auto-reveal (rejects strangers & 2nd person) + OS Lock mode
     var away = WalkAwayTracker()
-    check(away.update(operatorPresent: false, at: 1.0) == .none &&
-          away.update(operatorPresent: false, at: 20.0) == .none,
+    check(away.update(operatorPresent: false, ownerRecognized: false, at: 1.0) == .none &&
+          away.update(operatorPresent: false, ownerRecognized: false, at: 20.0) == .none,
           "Away 5s: Never activates before seeing operator seated at least once")
-    check(away.update(operatorPresent: true, at: 21.0) == .none,
+    check(away.update(operatorPresent: true, ownerRecognized: true, at: 21.0) == .none,
           "Away 5s: Arms once seated operator is seen")
-    check(away.update(operatorPresent: false, at: 22.0) == .none &&
-          away.update(operatorPresent: false, at: 24.0) == .none,
+    check(away.update(operatorPresent: false, ownerRecognized: false, at: 22.0) == .none &&
+          away.update(operatorPresent: false, ownerRecognized: false, at: 24.0) == .none,
           "Away 5s: Stays silent for first 2.4s of absence")
-    let warn = away.update(operatorPresent: false, at: 25.0)
+    let warn = away.update(operatorPresent: false, ownerRecognized: false, at: 25.0)
     var warned = false
     if case let .warning(rem) = warn { warned = rem > 1.5 && rem < 2.5 }
     check(warned, "Away 5s: Emits countdown warning after 2.5s absent")
-    check(away.update(operatorPresent: true, at: 26.0) == .none && away.absentSeconds == 0,
+    check(away.update(operatorPresent: true, ownerRecognized: true, at: 26.0) == .none && away.absentSeconds == 0,
           "Away 5s: Returning before 5s cleanly cancels countdown")
-    _ = away.update(operatorPresent: false, at: 30.0)
-    check(away.update(operatorPresent: false, at: 35.0) == .activateAwayVeil && away.veiledByAbsence,
+    _ = away.update(operatorPresent: false, ownerRecognized: false, at: 30.0)
+    check(away.update(operatorPresent: false, ownerRecognized: false, at: 35.0) == .activateAwayVeil && away.veiledByAbsence,
           "Away 5s: Activates Ghost Shield veil at 5.0s continuous absence")
-    // Auto-restore blocked if a second person is in view
-    check(away.update(operatorPresent: true, secondPersonDetected: true, at: 36.0) == .none &&
-          away.update(operatorPresent: true, secondPersonDetected: true, at: 37.0) == .none,
+    // Unrecognised stranger sitting down NEVER reveals the veil!
+    check(away.update(operatorPresent: true, ownerRecognized: false, secondPersonDetected: false, at: 36.0) == .none &&
+          away.update(operatorPresent: true, ownerRecognized: false, secondPersonDetected: false, at: 37.0) == .none &&
+          away.veiledByAbsence,
+          "Away 5s: Stranger sitting down does NOT lift veil (owner recognition required)")
+    // Auto-restore blocked if a second person is in view alongside owner
+    check(away.update(operatorPresent: true, ownerRecognized: true, secondPersonDetected: true, at: 37.5) == .none &&
+          away.update(operatorPresent: true, ownerRecognized: true, secondPersonDetected: true, at: 38.5) == .none,
           "Away 5s: Does NOT auto-reveal veil while a second person is visible")
-    // Auto-restore succeeds once operator sits back down alone for 0.6s
-    check(away.update(operatorPresent: true, secondPersonDetected: false, at: 38.0) == .none,
-          "Away 5s: Waits 0.6s steady return before lifting veil")
-    check(away.update(operatorPresent: true, secondPersonDetected: false, at: 38.7) == .autoRestoreVeil && !away.veiledByAbsence,
-          "Away 5s: Automatically lifts away veil when operator sits back down")
+    // Auto-restore succeeds ONLY once verified owner sits back down alone for 0.6s
+    check(away.update(operatorPresent: true, ownerRecognized: true, secondPersonDetected: false, at: 39.0) == .none,
+          "Away 5s: Waits 0.6s steady owner return before lifting veil")
+    check(away.update(operatorPresent: true, ownerRecognized: true, secondPersonDetected: false, at: 39.7) == .autoRestoreVeil && !away.veiledByAbsence,
+          "Away 5s: Automatically lifts away veil ONLY when verified owner sits back down")
 
     // OS Lock mode locks at 5s and enforces 15s cooldown (never claims auto-unlock)
     var osAway = WalkAwayTracker(mode: .osLock)
-    _ = osAway.update(operatorPresent: true, at: 1.0)
-    _ = osAway.update(operatorPresent: false, at: 2.0)
-    check(osAway.update(operatorPresent: false, at: 7.0) == .lockOSNow,
+    _ = osAway.update(operatorPresent: true, ownerRecognized: true, at: 1.0)
+    _ = osAway.update(operatorPresent: false, ownerRecognized: false, at: 2.0)
+    check(osAway.update(operatorPresent: false, ownerRecognized: false, at: 7.0) == .lockOSNow,
           "Away 5s (OS Lock mode): Triggers macOS ⌃⌘Q lock at 5.0s absence")
-    check(osAway.update(operatorPresent: false, at: 15.0) == .none,
+    check(osAway.update(operatorPresent: false, ownerRecognized: false, at: 15.0) == .none,
           "Away 5s (OS Lock mode): Enforces post-lock cooldown and requires operator return")
 }
 
@@ -496,6 +501,7 @@ swiftc -swift-version 6 \
     "$src/ChristmasPolicy.swift" \
     "$src/OfficeIntelligence.swift" \
     "$src/CrossRoomControl.swift" \
+    "$src/OwnerVerifier.swift" \
     "$src/HandCamera.swift" \
     "$src/HandControlEngine.swift" \
     "$src/GestureRecorder.swift" \

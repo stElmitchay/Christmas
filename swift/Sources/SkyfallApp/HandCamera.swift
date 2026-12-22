@@ -18,6 +18,10 @@ struct HandFrame: Sendable {
     let operatorPresent: Bool
     /// Number of faces visible in frame (0 = away, 1 = seated alone, 2+ = second person in view).
     let faceCount: Int
+    /// In-memory cropped foreground face (never saved to disk) for RAM-only owner enrollment.
+    let faceCrop: CGImage?
+    /// Owner face verification result (nil if not enrolled or no foreground face).
+    let ownerMatch: OwnerMatchResult?
     /// Live body pose sample for Scene 4 cross-room control when body-pose mode is enabled.
     let bodyPose: BodyPoseSample?
 
@@ -30,6 +34,8 @@ struct HandFrame: Sendable {
         ignoredBystanderCount: Int = 0,
         operatorPresent: Bool = true,
         faceCount: Int = 1,
+        faceCrop: CGImage? = nil,
+        ownerMatch: OwnerMatchResult? = nil,
         bodyPose: BodyPoseSample? = nil
     ) {
         self.image = image
@@ -40,6 +46,8 @@ struct HandFrame: Sendable {
         self.ignoredBystanderCount = ignoredBystanderCount
         self.operatorPresent = operatorPresent
         self.faceCount = faceCount
+        self.faceCrop = faceCrop
+        self.ownerMatch = ownerMatch
         self.bodyPose = bodyPose
     }
 
@@ -196,9 +204,12 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private var lastBodyCheck = 0.0
     private var cachedFacePresent = false
     private var cachedFaceCount = 0
+    private var cachedFaceCrop: CGImage?
+    private var cachedOwnerMatch: OwnerMatchResult?
     private var bodyPoseEnabled = false
     private var deliver: (@MainActor @Sendable (HandFrame?) -> Void)?
     private var proximityFilter = OperatorProximityFilter(minPalmPx: 68)
+    let ownerMatcher = OwnerFaceMatcher()
 
     func setMinOperatorPalmPx(_ px: CGFloat) {
         queue.async {
@@ -300,7 +311,29 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 let detectedFaces = faces.results ?? []
                 cachedFaceCount = detectedFaces.count
                 // Seated foreground face (>= 11% frame height) — ignores distant passers-by
-                cachedFacePresent = detectedFaces.contains { $0.boundingBox.height >= 0.11 }
+                let foregroundFaces = detectedFaces.filter { $0.boundingBox.height >= 0.11 }
+                cachedFacePresent = !foregroundFaces.isEmpty
+                if let primary = foregroundFaces.max(by: { $0.boundingBox.height < $1.boundingBox.height }) {
+                    // Convert Vision bottom-left normalized rect to CGImage top-left pixel rect with slight margin
+                    let bb = primary.boundingBox
+                    let padX = bb.width * 0.15
+                    let padY = bb.height * 0.15
+                    let rx = max(0, (bb.minX - padX) * width)
+                    let ry = max(0, (1.0 - (bb.maxY + padY)) * height)
+                    let rw = min(width - rx, (bb.width + 2 * padX) * width)
+                    let rh = min(height - ry, (bb.height + 2 * padY) * height)
+                    let cropRect = CGRect(x: rx, y: ry, width: rw, height: rh).integral
+                    if cropRect.width >= 32, cropRect.height >= 32, let cropped = image.cropping(to: cropRect) {
+                        cachedFaceCrop = cropped
+                        cachedOwnerMatch = ownerMatcher.match(faceCrop: cropped)
+                    } else {
+                        cachedFaceCrop = nil
+                        cachedOwnerMatch = nil
+                    }
+                } else {
+                    cachedFaceCrop = nil
+                    cachedOwnerMatch = nil
+                }
             }
             if checkBody, let bodyObs = bodyPoses.results {
                 func pt(_ dict: [VNHumanBodyPoseObservation.JointName: VNRecognizedPoint],
@@ -341,6 +374,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             ignoredBystanderCount: selected.ignoredCount,
             operatorPresent: present,
             faceCount: cachedFaceCount,
+            faceCrop: cachedFaceCrop,
+            ownerMatch: cachedOwnerMatch,
             bodyPose: bodySample
         )
         Task { @MainActor in deliver(frame) }

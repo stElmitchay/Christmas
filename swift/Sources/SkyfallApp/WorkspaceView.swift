@@ -208,6 +208,31 @@ struct WorkspaceView: View {
                     .help("Raises Ghost Shield LIVE when a second person appears in camera view (manual owner restore required).")
             }
             HStack(spacing: 8) {
+                Button("Enroll my face (RAM only)") {
+                    workspace.enrollOwnerFace()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.teal)
+                .controlSize(.small)
+                if workspace.ownerEnrolledCount > 0 {
+                    Button("Clear") { workspace.clearOwnerFace() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                if let match = workspace.lastOwnerMatch {
+                    Text(String(format: "%@ (dist %.2f · %d prints)", match.matched ? "OWNER VERIFIED" : "UNRECOGNISED", match.distance, match.enrolledCount))
+                        .font(.caption2.monospaced().weight(.bold))
+                        .foregroundStyle(match.matched ? frost : .orange)
+                } else {
+                    Text(workspace.ownerEnrolledCount == 0
+                         ? "Not enrolled · Touch ID required to unlock veil"
+                         : "Enrolled (\(workspace.ownerEnrolledCount) RAM prints · never saved to disk)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            HStack(spacing: 8) {
                 Picker("Walk", selection: $workspace.selectedScenario) {
                     ForEach(GhostShieldScenario.allCases) { scenario in
                         Text(scenario.rawValue).tag(scenario)
@@ -226,7 +251,7 @@ struct WorkspaceView: View {
                 }
                 .buttonStyle(.bordered)
                 Spacer()
-                Text("Note: Veil auto-reveals on return; real macOS OS Lock requires Touch ID/password.")
+                Text("Manual restore always requires Touch ID / Mac password.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             if !workspace.comparisonSummaries.isEmpty {
