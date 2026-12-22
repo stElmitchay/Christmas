@@ -48,7 +48,7 @@ struct AppIconView: View {
     }
 
     private var accessibilityLabel: String {
-        var label = "Skyfall"
+        var label = "Christmas"
         if liveMode { label += ", Live mode on" }
         if muted { label += ", microphone muted" }
         return label
@@ -242,7 +242,7 @@ public struct SkyfallOrbView: View {
             .contentShape(Circle())
             .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
         .accessibilityElement()
-        .accessibilityLabel("Skyfall")
+        .accessibilityLabel("Christmas")
         .accessibilityValue(state == .listening ? "Listening" : "Idle")
     }
 }
@@ -1141,7 +1141,7 @@ private struct SkyfallNotificationBanner: View {
             // Skyfall attribution: the orb and the app name.
             SkyfallMarkView(activity: .idle)
                 .frame(width: 24, height: 24)
-            Text("Skyfall")
+            Text("Christmas")
                 .font(.callout.weight(.semibold))
             Divider()
                 .frame(height: 18)
@@ -1165,7 +1165,7 @@ private struct SkyfallNotificationBanner: View {
             }
         }
         .accessibilityElement()
-        .accessibilityLabel("Skyfall notification: \(summary)")
+        .accessibilityLabel("Christmas notification: \(summary)")
     }
 
     private var summary: String {

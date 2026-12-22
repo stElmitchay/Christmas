@@ -89,7 +89,7 @@ struct HistoryView: View {
             if let app = entry.app { labeled("App", app) }
             labeled("Result", entry.result)
             labeled("Time", entry.timestamp.formatted(date: .abbreviated, time: .standard))
-            Text("Stored locally at ~/Library/Application Support/Skyfall/action-log.jsonl")
+            Text("Stored locally at ~/Library/Application Support/Christmas/action-log.jsonl")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()

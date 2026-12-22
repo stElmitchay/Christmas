@@ -386,7 +386,7 @@ public func repoRoot() -> URL {
     return walkUp(from: cwd) ?? cwd
 }
 
-/// Where the app keeps its models: `~/Library/Application Support/Skyfall/models`
+/// Where the app keeps its models: `~/Library/Application Support/Christmas/models`
 /// by default. `SKYFALL_MODEL_PATH` overrides for development so the repo's
 /// `models/` directory keeps working.
 public func modelRoot() -> URL {
@@ -396,7 +396,7 @@ public func modelRoot() -> URL {
     }
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-    return support.appendingPathComponent("Skyfall/models", isDirectory: true)
+    return support.appendingPathComponent("Christmas/models", isDirectory: true)
 }
 
 /// The file name of the model (Gemma 4 E2B fine-tuned for Skyfall) inside the model root.

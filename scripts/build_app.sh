@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble build/Skyfall.app from the release build.
+# Assemble build/Christmas.app from the release build.
 #
 #   scripts/build_app.sh [--release]
 #
@@ -12,7 +12,7 @@
 #
 # Without --release the script assembles from an existing
 # swift/.build/release/SkyfallApp (fast re-assembly); with --release it runs
-# `swift build -c release` first. Codesigned in place with the keychain's
+# `swift build -c release --product SkyfallApp -j 3` first. Codesigned in place with the keychain's
 # Developer ID identity when there is one (so privacy grants survive rebuilds
 # and match the notarized release), else the persistent local identity, else
 # ad-hoc. SIGN_IDENTITY overrides; scripts/sign_app.sh and scripts/notarize.sh
@@ -20,7 +20,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-app="$root/build/Skyfall.app"
+app="$root/build/Christmas.app"
 bin="$root/swift/.build/release/SkyfallApp"
 
 release=0
@@ -96,9 +96,9 @@ verify_lock() {
 verify_lock
 
 if [[ $release -eq 1 ]]; then
-	echo "==> swift build -c release"
+	echo "==> swift build -c release --product SkyfallApp -j 3"
 	cd "$root/swift"
-	swift build -c release
+	swift build -c release --product SkyfallApp -j 3
 	cd "$root"
 fi
 [[ -f "$bin" ]] || {
@@ -109,7 +109,7 @@ fi
 echo "==> assembling $app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
-cp "$bin" "$app/Contents/MacOS/Skyfall"
+cp "$bin" "$app/Contents/MacOS/Christmas"
 cp "$litert_dylib" "$app/Contents/Frameworks/liblitert-lm.dylib"
 cp "$dispatch_dylib" "$app/Contents/Frameworks/libLiteRtDispatch_AppleCoreAI.dylib"
 cp "$sherpa_dylib" "$app/Contents/Frameworks/libsherpa-onnx-c-api.dylib"
@@ -133,13 +133,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Skyfall</string>
+	<string>Christmas</string>
 	<key>CFBundleDisplayName</key>
-	<string>Skyfall</string>
+	<string>Christmas</string>
 	<key>CFBundleIdentifier</key>
 	<string>$BUNDLE_ID</string>
 	<key>CFBundleExecutable</key>
-	<string>Skyfall</string>
+	<string>Christmas</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -163,15 +163,17 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>SkyfallBuildConfiguration</key>
 	<string>$build_configuration</string>
 	<!-- Microphone: local sherpa-onnx transcription of spoken requests. -->
+	<key>NSCameraUsageDescription</key>
+	<string>Christmas uses the camera for a mirrored workspace and on-device hand tracking. Frames are not recorded.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Skyfall listens for your spoken requests through the local voice stack. Audio is processed on this Mac and never leaves it.</string>
+	<string>Christmas listens for your spoken requests through the local voice stack. Audio is processed on this Mac and never leaves it.</string>
 	<!-- Screen capture: window thumbnails and the vision fallback. -->
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Skyfall captures a small thumbnail of the target window for the target chip. Captures stay on this Mac.</string>
+	<string>Christmas captures a small thumbnail of the target window for the target chip. Captures stay on this Mac.</string>
 	<!-- Speech: SkyfallVoice links the Speech framework (the Apple SpeechAnalyzer
 	     voice benchmark candidate compiles into the binary). -->
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Skyfall transcribes your spoken requests with the local voice stack. Speech never leaves this Mac.</string>
+	<string>Christmas transcribes your spoken requests with the local voice stack. Speech never leaves this Mac.</string>
 </dict>
 </plist>
 PLIST
@@ -216,4 +218,4 @@ codesign "${sign_args[@]}" "$app"
 codesign --verify --verbose=1 "$app"
 
 echo "==> done: $app"
-echo "    executable sha256: $(shasum -a 256 "$app/Contents/MacOS/Skyfall" | cut -d' ' -f1)"
+echo "    executable sha256: $(shasum -a 256 "$app/Contents/MacOS/Christmas" | cut -d' ' -f1)"

@@ -152,7 +152,7 @@ public struct OnboardingRootView: View {
 
     private var rail: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Skyfall")
+            Text("Christmas")
                 .font(.system(size: 17, weight: .semibold))
                 .padding(.horizontal, 16)
                 .padding(.top, 18)
@@ -230,14 +230,14 @@ public struct OnboardingRootView: View {
                     .frame(width: 40, height: 40)
                     .foregroundStyle(.blue)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Welcome to Skyfall")
+                    Text("Welcome to Christmas")
                         .font(.system(size: 24, weight: .bold))
                     Text("Your local-first computer-use agent")
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                 }
             }
-            Text("Skyfall reads your screen from a spoken or typed request. It walks the accessibility tree, understands what you want with models installed on this Mac, and shows you the action it would take — all before you confirm.")
+            Text("Christmas reads your screen from a spoken or typed request. It walks the accessibility tree, understands what you want with models installed on this Mac, and shows you the action it would take — all before you confirm.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -572,7 +572,7 @@ public struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Grant access")
                 .font(.system(size: 20, weight: .semibold))
-            Text("Skyfall needs Accessibility and Screen Recording to read your screen. The microphone is optional — you can use typed requests instead.")
+            Text("Christmas needs Accessibility and Screen Recording to read your screen. The microphone is optional — you can use typed requests instead.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -605,7 +605,7 @@ public struct OnboardingRootView: View {
                     screenRecordingRequested = true
                     controller.permissions.requestScreenRecording()
                 },
-                footnote: "Turn on Skyfall in Screen & System Audio Recording (if it is missing, click + and add Skyfall.app), then relaunch."
+                footnote: "Turn on Christmas in Screen & System Audio Recording (if it is missing, click + and add Christmas.app), then relaunch."
             )
             permissionRow(
                 title: "Microphone",
@@ -702,7 +702,7 @@ public struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Try it")
                 .font(.system(size: 20, weight: .semibold))
-            Text("Let's try one practice request. Skyfall will propose an action and show it in a preview above the Dock — nothing will be executed.")
+            Text("Let's try one practice request. Christmas will propose an action and show it in a preview above the Dock — nothing will be executed.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -763,7 +763,7 @@ public struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("You're set")
                 .font(.system(size: 20, weight: .semibold))
-            Text("Skyfall lives in the menu bar: click the sparkle to ask by text, or un-mute the microphone and speak.")
+            Text("Christmas lives in the menu bar: click the sparkle to ask by text, or un-mute the microphone and speak.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

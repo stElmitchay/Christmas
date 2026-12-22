@@ -302,7 +302,7 @@ public final class StageLog: @unchecked Sendable {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory())
                 .appendingPathComponent("Library/Application Support")
-        let directory = base.appendingPathComponent("Skyfall")
+        let directory = base.appendingPathComponent("Christmas")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent("timeline.jsonl")
     }

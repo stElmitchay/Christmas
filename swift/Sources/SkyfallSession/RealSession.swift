@@ -313,7 +313,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// Live-mode preferences (persisted; OFF by default).
     public let liveSettings: LiveSettings
-    /// The local action log (Application Support/Skyfall).
+    /// The local action log (Application Support/Christmas).
     public let actionLog: ActionLog
     /// Pause-latency samples (event -> paused and released).
     public let pauseMetrics = LivePauseMetrics()

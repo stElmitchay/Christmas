@@ -597,7 +597,7 @@ final class SettingsController {
             styleMask: [.titled, .closable],
             backing: .buffered, defer: true
         )
-        window.title = "Skyfall Settings"
+        window.title = "Christmas Settings"
         window.contentView = host
         window.isReleasedWhenClosed = false
         window.center()
@@ -716,7 +716,7 @@ private struct SettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 if demoMode {
                     sectionTitle("Demo")
-                    Text("Sample apps Skyfall can open and control while you try it out.")
+                    Text("Sample apps Christmas can open and control while you try it out.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 4), spacing: 16) {
@@ -737,7 +737,7 @@ private struct SettingsView: View {
                     Divider()
                 }
                 sectionTitle("Behavior")
-                Text("Choose how readily Skyfall accepts a model suggestion.")
+                Text("Choose how readily Christmas accepts a model suggestion.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -754,7 +754,7 @@ private struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: 42, alignment: .trailing)
                         }
-                        Text("Higher values make Skyfall ask or fall back more often.")
+                        Text("Higher values make Christmas ask or fall back more often.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -774,7 +774,7 @@ private struct SettingsView: View {
                 sectionTitle("Live control")
                 Toggle("Live mode", isOn: $liveMode)
                 Label(
-                    "Live mode lets Skyfall perform actions. You can pause it by taking over the mouse or keyboard, and stop it at any time. Irreversible actions need a physical click or key press.",
+                    "Live mode lets Christmas perform actions. You can pause it by taking over the mouse or keyboard, and stop it at any time. Irreversible actions need a physical click or key press.",
                     systemImage: "hand.raised"
                 )
                 .font(.caption)
@@ -784,7 +784,7 @@ private struct SettingsView: View {
                 sectionTitle("Voice")
                 Toggle("Voice input", isOn: $micEnabled)
                 Toggle("Speak replies", isOn: $speakReplies)
-                Text("Skyfall reads its answers out loud with the system voice.")
+                Text("Christmas reads its answers out loud with the system voice.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Picker("Speech engine", selection: $voiceEngine) {
@@ -822,7 +822,7 @@ private struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("Response times will appear after Skyfall handles a request.")
+                        Text("Response times will appear after Christmas handles a request.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -982,7 +982,7 @@ final class FocusTest {
         if name == frontmostChanges.last { return }
         frontmostChanges.append(name)
         if name == "SkyfallApp" {
-            failures.append("frontmost became Skyfall (\(frontmostChanges.suffix(3)))")
+            failures.append("frontmost became Christmas (\(frontmostChanges.suffix(3)))")
         }
     }
 
@@ -1533,7 +1533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func installMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Skyfall")
+        item.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Christmas")
         let menu = NSMenu()
         menu.addItem(withTitle: "Show/Hide bar", action: #selector(toggleBar), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Reset HUD position", action: #selector(resetHUDPosition), keyEquivalent: "").target = self
