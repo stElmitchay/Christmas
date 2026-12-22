@@ -11,14 +11,22 @@ A 48-hour experiment in teaching a Mac to understand movement in a room, recogni
 
 Start with synthetic scenarios. Compare simple rules and trained models on separate, staged sessions. Keep footage, model files and experiment records out of Git. Label simulated, replayed and live results separately.
 
+## Native Mac app
+
+Christmas builds directly on [Skyfall 0.2.1](https://github.com/PycKamil/skyfall/tree/1f2d7fa4563021cb454b54c18806ede73a92650c). The original [license](LICENSE), [notices](THIRD_PARTY_NOTICES.md) and [upstream guide](SKYFALL.md) are included. The release automation in the upstream guide targets Skyfall. Use the steps here for Christmas.
+
+On an Apple silicon Mac with macOS 27 and Swift 6.4, run these commands from this repository.
+
+```sh
+bash scripts/fetch_runtime.sh
+bash scripts/build_app.sh --release
+open build/Christmas.app
+```
+
+The workspace opens with the camera and assistant off. Click a card or start the camera, show one open hand and move your index fingertip over a card. Hold a pinch briefly to select. Open your fingers before the next selection. The [spatial interface reference](https://x.com/nisshp27/status/2133300937062322190) inspired this layout.
+
+Start assistant launches setup for local models and permissions. Christmas keeps its own settings and model directory. Use the explicit request button to send a selected app to the existing Skyfall session. Preview mode proposes the action. Live mode can operate the Mac. Stop with Shift-Command-Escape when the assistant is running. Close or minimize the workspace to stop camera capture. Return via the sparkle menu.
+
 ## Stage 01 · First walks
 
 Open [Ghost Shield](experiments/ghost-shield.html) locally. Play each synthetic walk, then change the path height or warning window. The first speed estimate uses one second of motion. The rule projects a straight horizontal path at that speed. No cameras or system controls are used. Record your prediction in [the worksheet](experiments/first-walks.html).
-
-## Design references
-
-- [JARVIS demo](https://x.com/nisshp27/status/2133300937062322190) — explore a mirrored workspace with app icons on both sides, glanceable cards and a single focused app.
-- [Freefall](https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71) — first candidate for executing approved Mac actions through MCP.
-- [Skyfall](https://github.com/PycKamil/skyfall) — compare on-device action proposals and memory use against Freefall before enabling either.
-
-Neither integration is active. Keep screen protection and the emergency stop independent of computer control.

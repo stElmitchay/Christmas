@@ -531,7 +531,7 @@ final class SettingsController {
     var threshold: Double = UserDefaults.standard.object(forKey: "skyfall.confidenceThreshold") as? Double ?? 0.5 {
         didSet { UserDefaults.standard.set(threshold, forKey: "skyfall.confidenceThreshold") }
     }
-    var micEnabled: Bool = true
+    var micEnabled: Bool = false
     var speakReplies: Bool = VoiceSettings().speakReplies {
         didSet {
             var settings = VoiceSettings()
@@ -703,7 +703,7 @@ private struct SettingsView: View {
     let onRerunOnboarding: () -> Void
     let onRemoveModels: () -> String?
 
-    @State private var advancedThreshold = false
+    @ViewState private var advancedThreshold = false
 
     private var preset: String {
         if threshold >= 0.65 { return "Cautious" }
@@ -1091,7 +1091,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
     }
 
+    private let workspace = SpatialWorkspace()
+
+    @objc private func showWorkspace() { workspace.show() }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        workspace.startAssistant = { [weak self] in self?.startAssistant() }
+        workspace.submit = { [weak self] app in
+            guard let self, let real = self.driver as? RealSession,
+                  self.store.snapshot.request == nil, !self.store.snapshot.paused else { return false }
+            real.submitRequest("Open " + app.rawValue, previewOnly: !self.workspace.live)
+            return true
+        }
+        if !demo && !focusTest && !autopilot && requestText == nil {
+            installMenuBar()
+            workspace.show()
+        } else {
+            startAssistant()
+        }
+    }
+
+    private func startAssistant() {
+        guard !workspace.assistantStarted else { return }
+        workspace.assistantStarted = true
         PanelController.stopRequested = { [weak self] in self?.stopRequest() }
         PanelController.revealRequested = { [weak self] in self?.revealTarget() }
         PanelController.confirmRequested = { [weak self] in self?.confirmAction() }
@@ -1328,6 +1350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func stopRequest() {
+        workspace.stop()
         session?.globalStop()
     }
 
@@ -1532,31 +1555,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
 
     private func installMenuBar() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = statusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Christmas")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Show/Hide bar", action: #selector(toggleBar), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Reset HUD position", action: #selector(resetHUDPosition), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Mute microphone", action: #selector(toggleMute), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Christmas workspace", action: #selector(showWorkspace), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Live mode", action: #selector(toggleLiveMode), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Stop", action: #selector(menuStop), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
-        if onboarding != nil {
-            menu.addItem(withTitle: "Manage downloads…", action: #selector(manageDownloads), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Run onboarding again…", action: #selector(rerunOnboarding), keyEquivalent: "").target = self
+        if workspace.assistantStarted {
+            menu.addItem(withTitle: "Show/Hide bar", action: #selector(toggleBar), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Reset HUD position", action: #selector(resetHUDPosition), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Mute microphone", action: #selector(toggleMute), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Live mode", action: #selector(toggleLiveMode), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Stop", action: #selector(menuStop), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
+            if onboarding != nil {
+                menu.addItem(withTitle: "Manage downloads…", action: #selector(manageDownloads), keyEquivalent: "").target = self
+                menu.addItem(withTitle: "Run onboarding again…", action: #selector(rerunOnboarding), keyEquivalent: "").target = self
+            }
+            menu.addItem(.separator())
+            let settingsItem = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+            settingsItem.target = self
         }
-        menu.addItem(.separator())
-        let settingsItem = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
-        settingsItem.target = self
         menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
     }
 
     private func updateMenuState(snapshot: SessionSnapshot) {
+        if workspace.live != snapshot.liveMode { workspace.live = snapshot.liveMode }
         guard let menu = statusItem?.menu else { return }
         if let mute = menu.item(withTitle: "Mute microphone")
             ?? menu.items.first(where: { $0.title.hasPrefix("Mute") || $0.title.hasPrefix("Unmute") }) {
