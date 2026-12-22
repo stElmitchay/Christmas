@@ -65,7 +65,20 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     let gestureRecorder = GestureDatasetRecorder()
 
     // Trained TCN neural network live inference (Task 05)
-    @Published var useTrainedMLGestures = true
+    @Published var gestureEngine: GestureEngine = .tcn {
+        didSet {
+            maestro?.stop()
+            maestro = nil
+            maestroStatus = "Loading"
+            livePrediction = nil
+            liveExtractor.reset()
+            mlGate.reset()
+            swipe = PageSwipe()
+        }
+    }
+    var useTrainedMLGestures: Bool { gestureEngine == .tcn }
+    @Published private(set) var maestroStatus = "Loading"
+    private var maestro: MaestroBridge?
     @Published private(set) var mlModelLoaded = false
     @Published private(set) var mlModelPath: String?
     @Published private(set) var livePrediction: GesturePrediction?
@@ -354,6 +367,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         generation += 1
         watchdog?.cancel()
         camera.stop()
+        maestro?.stop()
+        maestro = nil
+        maestroStatus = "Loading"
         running = false
         frame = nil
         currentPinchRatio = nil
@@ -939,7 +955,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
         // Live trained TCN neural network inference (~10 Hz when 30 frames buffered)
         var mlFiredGesture: GestureClass?
-        if let tcnModel, !gestureRecorder.recording {
+        if useTrainedMLGestures, let tcnModel, !gestureRecorder.recording {
             if let window = liveExtractor.push(
                 points: sample.points,
                 palmScalePx: sample.operatorPalmPx ?? sample.palmScale,
@@ -965,12 +981,14 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         let middleRatio = sample.middlePinchRatio(recentPalm: palm?.scale)
         let scrollAnchor = sample.twoFingerScrollAnchor
         // When trained TCN is active, let the neural network own 3-finger Space/Mission/Exposé/Back commands
-        let mlOwnsDiscrete = mlModelLoaded && useTrainedMLGestures
+        let mlOwnsDiscrete = (mlModelLoaded && useTrainedMLGestures) || gestureEngine == .maestro
         let threeFingerAnchor = mlOwnsDiscrete ? nil : sample.threeFingerNavAnchor
         currentPinchRatio = ratio
 
         let screenBounds = CGDisplayBounds(CGMainDisplayID())
         let isForeground = (window?.isKeyWindow == true && NSApp.isActive)
+
+        if gestureEngine == .maestro { observeMaestro(sample, foreground: isForeground) }
 
         // Dispatch discrete commands fired by your trained TCN model
         if let fired = mlFiredGesture, page != .train {
@@ -1020,7 +1038,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         guard sample.timestamp >= inputAfter else { return }
 
         // Do not accidentally switch pages while recording a gesture training clip
-        if !gestureRecorder.recording, swipe.accept(center: sample.openHandCenter, time: sample.timestamp) {
+        if gestureEngine != .maestro, !gestureRecorder.recording, swipe.accept(center: sample.openHandCenter, time: sample.timestamp) {
             let pages = WorkspacePage.allCases
             let index = pages.firstIndex(of: page) ?? 0
             switchPage(pages[(index + swipe.direction + pages.count) % pages.count])
@@ -1076,29 +1094,69 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
+    private func observeMaestro(_ sample: HandFrame, foreground: Bool) {
+        guard running, maestroStatus != "Unavailable" else { return }
+        if maestro == nil {
+            guard let bridge = try? MaestroBridge() else { maestroStatus = "Unavailable"; return }
+            maestro = bridge
+            bridge.submit(nil) { [weak self, weak bridge] status, _ in
+                guard let self, let bridge, self.maestro === bridge else { return }
+                self.maestroStatus = status
+            }
+            return
+        }
+        guard let bridge = maestro, maestroStatus != "Loading" else { return }
+        guard airControlEnabled, !veil.active, router.state != .stopped, !gestureRecorder.recording,
+              sample.operatorPresent, sample.faceCount <= 1, sample.foregroundHandCount == 1,
+              sample.ignoredBystanderCount == 0, sample.points[.wrist] != nil else {
+            bridge.reset()
+            if maestroStatus != "Waiting" { maestroStatus = "Waiting" }
+            return
+        }
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let originalPage = page
+        bridge.submit(sample) { [weak self, weak bridge] status, direction in
+            guard let self, let bridge, self.maestro === bridge else { return }
+            self.maestroStatus = status
+            guard let direction, self.running, self.airControlEnabled, !self.veil.active,
+                  self.router.state != .stopped, !self.gestureRecorder.recording,
+                  self.page == originalPage, self.page != .train, self.operatorPresent,
+                  pid == NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                  foreground == (self.window?.isKeyWindow == true && NSApp.isActive) else { return }
+            if foreground {
+                let pages = WorkspacePage.allCases
+                guard direction <= 2, let index = pages.firstIndex(of: originalPage) else { return }
+                self.switchPage(pages[(index + (direction == 1 ? 1 : -1) + pages.count) % pages.count])
+            } else if self.accessibilityGranted {
+                let actions: [GestureClass] = [.desktopRight, .desktopLeft, .missionControl, .appExpose]
+                self.dispatchTrainedGesture(actions[direction - 1], isForeground: false)
+            }
+        }
+    }
+
     private func dispatchTrainedGesture(_ gesture: GestureClass, isForeground: Bool) {
         guard airControlEnabled, !veil.active else { return }
         switch gesture {
         case .desktopLeft:
             if accessibilityGranted { airControl.poster.postShortcut(.desktopLeft) }
             lastMLAction = "ML · Desktop Left"
-            result = "Trained TCN → Desktop Left (⌃←)"
+            result = "\(gestureEngine.rawValue) → Desktop Left (⌃←)"
         case .desktopRight:
             if accessibilityGranted { airControl.poster.postShortcut(.desktopRight) }
             lastMLAction = "ML · Desktop Right"
-            result = "Trained TCN → Desktop Right (⌃→)"
+            result = "\(gestureEngine.rawValue) → Desktop Right (⌃→)"
         case .missionControl:
             if accessibilityGranted { airControl.poster.postShortcut(.missionControl) }
             lastMLAction = "ML · Mission Control"
-            result = "Trained TCN → Mission Control (⌃↑)"
+            result = "\(gestureEngine.rawValue) → Mission Control (⌃↑)"
         case .appExpose:
             if accessibilityGranted { airControl.poster.postShortcut(.appExpose) }
             lastMLAction = "ML · App Exposé"
-            result = "Trained TCN → App Exposé (⌃↓)"
+            result = "\(gestureEngine.rawValue) → App Exposé (⌃↓)"
         case .browserBack:
             if accessibilityGranted { airControl.poster.postShortcut(.browserBack) }
             lastMLAction = "ML · Back"
-            result = "Trained TCN → Browser Back (⌘[)"
+            result = "\(gestureEngine.rawValue) → Browser Back (⌘[)"
         case .openPalmStop:
             lastMLAction = "ML · Open Palm"
             if !isForeground {
@@ -1106,12 +1164,12 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             } else {
                 interruptAssistant()
                 speaker.stop()
-                result = "Trained TCN → Open palm stop"
+                result = "\(gestureEngine.rawValue) → Open palm stop"
             }
         case .thumbsUpConfirm:
             lastMLAction = "ML · Confirmed 👍"
             confirmAssistant()
-            result = "Trained TCN → Thumbs-up confirmed 👍"
+            result = "\(gestureEngine.rawValue) → Thumbs-up confirmed 👍"
         case .rightClick:
             if !isForeground && accessibilityGranted {
                 airControl.poster.rightClick(at: airSnapshot.screenPoint)

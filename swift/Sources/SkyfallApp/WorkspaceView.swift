@@ -135,11 +135,12 @@ struct WorkspaceView: View {
                     Toggle("Away 5s", isOn: $workspace.autoLockAwayEnabled)
                         .toggleStyle(.switch).tint(.teal)
                         .help("Covers screen after 5s away and reveals automatically when you sit back down (or OS Locks in Desk settings).")
-                    if workspace.mlModelLoaded {
-                        Toggle("ML Gestures", isOn: $workspace.useTrainedMLGestures)
-                            .toggleStyle(.switch).tint(.teal)
-                            .help("Runs your trained 12-class TCN neural network live on 30×69 hand windows.")
-                    }
+                    Picker("Gestures", selection: $workspace.gestureEngine) {
+                        ForEach(GestureEngine.allCases, id: \.self) { engine in
+                            Text(engine.rawValue).tag(engine).disabled(engine == .tcn && !workspace.mlModelLoaded)
+                        }
+                    }.labelsHidden().frame(width: 128)
+                        .help("Maestro sends frames to a local Python process for swipe recognition. Train previews without triggering swipes.")
                     Toggle("Air Control", isOn: $workspace.airControlEnabled)
                         .toggleStyle(.switch).tint(.teal)
                         .help("Ballistic trackpad cursor, debounced click/drag, 2-finger scroll & ML gestures inside ANY app.")
@@ -164,12 +165,14 @@ struct WorkspaceView: View {
             Circle()
                 .fill(workspace.accessibilityGranted ? frost : .orange)
                 .frame(width: 7, height: 7)
-            if workspace.mlModelLoaded && workspace.useTrainedMLGestures, let pred = workspace.livePrediction {
+            if workspace.gestureEngine == .maestro {
+                Text("Maestro · " + workspace.maestroStatus).font(.caption2.monospaced())
+            } else if workspace.mlModelLoaded && workspace.useTrainedMLGestures, let pred = workspace.livePrediction {
                 Text("ML: \(pred.label.shortName) \(Int((pred.confidence * 100).rounded()))%")
                     .font(.caption2.monospaced().weight(.bold))
                     .foregroundStyle(pred.label == .idle ? .secondary : frost)
             } else {
-                Text(workspace.accessibilityGranted ? (workspace.mlModelLoaded ? "ML READY" : "AIR CONTROL") : "NEEDS ACCESSIBILITY")
+                Text(workspace.accessibilityGranted ? (workspace.useTrainedMLGestures && workspace.mlModelLoaded ? "ML READY" : "AIR CONTROL") : "NEEDS ACCESSIBILITY")
                     .font(.caption2.monospaced().weight(.bold))
                     .foregroundStyle(workspace.accessibilityGranted ? frost : .orange)
             }
@@ -772,7 +775,9 @@ private struct TrainSceneView: View {
                         }
                         .buttonStyle(.bordered).controlSize(.small)
                         Spacer()
-                        if let pred = workspace.livePrediction, workspace.mlModelLoaded {
+                        if workspace.gestureEngine == .maestro {
+                            Text("Maestro preview · " + workspace.maestroStatus)
+                        } else if let pred = workspace.livePrediction, workspace.mlModelLoaded {
                             Text(String(format: "TCN: %@ %.0f%% (%.2fms)", pred.label.shortName, pred.confidence * 100, pred.inferenceMs))
                                 .font(.caption2.monospaced().weight(.semibold)).foregroundStyle(frost)
                         } else {

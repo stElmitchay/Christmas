@@ -61,3 +61,11 @@ Ghost Shield places opaque panels on connected displays and stops the camera. It
 ## Stage 01 · First walks
 
 Open [Ghost Shield](experiments/ghost-shield.html) locally. Play each synthetic walk, then change the path height or warning window. The first speed estimate uses one second of motion. The rule projects a straight horizontal path at that speed. No cameras or system controls are used. Record your prediction in [the worksheet](experiments/first-walks.html).
+
+### Maestro swipe experiment
+
+From the checkout, run `bash scripts/setup_maestro.sh` with Python 3 and keep the development app at `build/Christmas.app`. The optional environment and weights live in `.build/maestro`. Select **Maestro** in the gesture picker with Air Control on. A local Python process reads mirrored frames over a pipe, extracts MediaPipe landmarks and scores 16-frame sequences on CPU. The worker does not save or upload frames. Switching engines or pausing the camera stops it.
+
+Use **Train** to preview labels. Elsewhere in Christmas swipe left for the next page or right for the previous page. In other apps swipe left/right to move to the next/previous desktop, up for Mission Control or down for App Exposé. Return to neutral between commands. Click, drag and scroll keep their existing controls. Choose **Personal TCN** for your locally trained commands or **Rules** for geometry alone.
+
+[Maestro](https://github.com/ntsrigaud/Maestro), I-Cheng Chang, Eder Jorvin Guerrero, Khishig Tuguldur, Neil Taison Rigaud and Sley Hortès, *Maestro: A Lightweight Hand Gesture Recognition System for Touchless Presentation Control*. Code under Apache 2.0. The [pretrained weights](https://huggingface.co/ntsrigaud/maestro-lstm-hybrid) have a separate [research-use license](https://github.com/ntsrigaud/Maestro/blob/main/MODEL_LICENSE.md). Use for non-commercial evaluation and personal experiments only. Setup retains the upstream notices. Training datasets include LD-ConGR (Liu et al., CVPR 2022), Jester (Materzynska et al., ICCVW 2019) and IPN Hand (Benitez-Garcia et al., ICPR 2020, CC BY 4.0).
