@@ -14,6 +14,15 @@ enum WorkspaceApp: String, CaseIterable {
         }
     }
 
+    var tool: DeskTool {
+        switch self {
+        case .calculator: .focus
+        case .clock: .rest
+        case .dictionary: .overlay
+        case .chess: .shield
+        }
+    }
+
     var url: URL { URL(fileURLWithPath: "/System/Applications/\(rawValue).app") }
 
     var icon: NSImage {
@@ -36,6 +45,12 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var result: String?
     private var palm: (scale: CGFloat, time: Double)?
     var startAssistant: () -> Void = {}
+    @Published private(set) var desk = false
+    @Published private(set) var handMap = true
+    @Published private(set) var timerEnd: Date?
+    @Published private(set) var timerTool: DeskTool?
+    private var swipe = PageSwipe()
+    let veil = DisplayVeil()
     private let camera = HandCamera()
     private let beacon = ReturnBeacon()
     private var launchedPID: pid_t?
@@ -66,9 +81,14 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     func show() {
         if window == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 670),
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 700),
                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                  backing: .buffered, defer: false)
+            veil.didRestore = { [weak self] in
+                self?.inputAfter = ProcessInfo.processInfo.systemUptime + 0.6
+                self?.result = "Displays restored"
+                self?.show()
+            }
             beacon.recall = { [weak self] in self?.recall() }
             beacon.stop = { [weak self] in self?.stop() }
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -87,6 +107,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        swipe = PageSwipe()
         pinch = PinchSelector()
         palm = nil
         hover = nil
@@ -98,6 +119,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     func stop() {
         beacon.hide()
         launchedPID = nil
+        swipe = PageSwipe()
         generation += 1
         watchdog?.cancel()
         camera.stop()
@@ -149,12 +171,47 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
+    func switchPage() {
+        guard !veil.active, !opening else { return }
+        desk.toggle()
+        pinch = PinchSelector()
+        inputAfter = ProcessInfo.processInfo.systemUptime + 0.4
+        selected = nil
+        hover = nil
+        result = nil
+    }
+
+    func label(_ app: WorkspaceApp) -> String { desk ? app.tool.rawValue : app.rawValue }
+
+    private func runTool(_ tool: DeskTool) {
+        switch tool {
+        case .focus, .rest:
+            if timerTool == tool {
+                timerTool = nil
+                timerEnd = nil
+                result = "Timer cleared"
+            } else {
+                timerTool = tool
+                timerEnd = Date().addingTimeInterval(tool == .focus ? 1500 : 300)
+                result = tool.rawValue + " started"
+            }
+        case .overlay:
+            handMap.toggle()
+            result = handMap ? "Hand map on" : "Cursor only"
+        case .shield:
+            interruptAssistant()
+            stop()
+            veil.cover()
+        }
+    }
+
     func select(_ app: WorkspaceApp, open: Bool) {
-        guard !opening, window?.isKeyWindow == true else { return }
+        guard !opening, !veil.active, window?.isKeyWindow == true else { return }
         selected = app
         pinch = PinchSelector()
         result = nil
         guard open else { return }
+        if desk { runTool(app.tool); return }
         opening = true
         result = "Opening " + app.rawValue + "…"
         let id = generation
@@ -192,6 +249,10 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
         beacon.hide()
         guard sample.timestamp >= inputAfter else { return }
+        if swipe.accept(center: sample.openHandCenter, time: sample.timestamp) {
+            switchPage()
+            return
+        }
         let target = WorkspaceApp.allCases.first { app in
             guard let tip = sample.tip else { return false }
             return abs(tip.x - app.anchor.x) < 0.115 && abs(tip.y - app.anchor.y) < 0.145
@@ -201,18 +262,18 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         let ratio = sample.pinchRatio(recentPalm: palm?.scale)
         if let app = pinch.update(time: sample.timestamp, tip: sample.tip, ratio: ratio, target: target) {
             select(app, open: pinchToOpen)
-            status = "Selected " + app.rawValue
+            if running { status = "Selected " + label(app) }
             return
         }
         hover = pinch.locked ?? target
         if let app = pinch.locked {
-            status = "Pinching " + app.rawValue
+            status = "Pinching " + label(app)
         } else if ratio == nil {
             status = "Show thumb and index finger"
         } else if !pinch.ready {
             status = "Open fingers to rearm"
         } else if let target {
-            status = "Pinch for " + target.rawValue
+            status = "Pinch for " + label(target)
         } else {
             status = "Point at a card"
         }
@@ -220,96 +281,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
 }
 
-private struct WorkspaceView: View {
-    @ObservedObject var workspace: SpatialWorkspace
-    private var hint: String {
-        if workspace.pinchToOpen { return "Pinch a card to launch. Hold an open hand to return." }
-        return "Pinch selects. Click a card to open it."
-    }
-
-    private let mint = Color(red: 0.42, green: 0.95, blue: 0.79)
-
-    var body: some View {
-        VStack(spacing: 16) {
-            HStack {
-                Image(systemName: "snowflake").foregroundStyle(mint)
-                Text("Christmas").font(.title2.bold())
-                Spacer()
-                Text(workspace.status).font(.callout.monospacedDigit())
-                Button(workspace.running ? "Stop camera" : "Start camera") {
-                    if workspace.running { workspace.stop() } else { workspace.start() }
-                }
-            }
-            GeometryReader { geo in
-                let size = geo.size
-                ZStack {
-                    RadialGradient(colors: [Color.teal.opacity(0.35), Color.black.opacity(0.5)],
-                                   center: .center, startRadius: 0, endRadius: 420)
-                    if let frame = workspace.frame {
-                        Image(decorative: frame.image, scale: 1).resizable()
-                    } else {
-                        VStack(spacing: 14) {
-                            Image(systemName: "hand.pinch").font(.system(size: 44)).foregroundStyle(mint)
-                            Text("Your spatial workspace").font(.title2.bold())
-                            Text("Start the camera or click a card.\nVideo stays on this Mac.")
-                                .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                        }
-                    }
-                    ForEach(WorkspaceApp.allCases, id: \.self) { app in
-                        let selected = workspace.selected == app
-                        let hover = workspace.hover == app
-                        Button { workspace.select(app, open: true) } label: {
-                            VStack {
-                                Image(nsImage: app.icon).resizable().frame(width: 52, height: 52)
-                                Text(app.rawValue).font(.headline)
-                            }
-                            .frame(width: size.width * 0.23, height: size.height * 0.29)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
-                            .overlay(alignment: .topTrailing) {
-                                if hover && workspace.progress > 0 {
-                                    Circle().trim(from: 0, to: workspace.progress)
-                                        .stroke(mint, lineWidth: 4).rotationEffect(.degrees(-90))
-                                        .frame(width: 24, height: 24).padding(10)
-                                } else if selected {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.title2).foregroundStyle(mint).padding(8)
-                                }
-                            }
-                            .overlay(RoundedRectangle(cornerRadius: 22)
-                                .stroke(selected ? mint : .white.opacity(hover ? 0.95 : 0.18), lineWidth: hover || selected ? 3 : 1))
-                        }
-                        .buttonStyle(.plain)
-                        .position(x: size.width * app.anchor.x, y: size.height * app.anchor.y)
-                    }
-                    if let frame = workspace.frame {
-                        HandOverlay(frame: frame).allowsHitTesting(false)
-                    }
-                }
-            }
-            .aspectRatio(4/3, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 25))
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(workspace.result ?? workspace.selected.map { $0.rawValue + " selected" } ?? "Point at a card and pinch").font(.headline)
-                    Text(hint).foregroundStyle(.secondary).font(.callout)
-                }
-                Spacer()
-                Toggle("Pinch to open", isOn: $workspace.pinchToOpen)
-                    .toggleStyle(.switch)
-                    .help("Launch only the four system apps shown here. Independent of assistant Live mode.")
-                if !workspace.assistantStarted {
-                    Button("Start assistant") { workspace.startAssistant() }
-                }
-            }
-        }
-        .padding(22).frame(minWidth: 640, minHeight: 560)
-        .background(Color(red: 0.035, green: 0.07, blue: 0.11))
-        .preferredColorScheme(.dark)
-    }
-}
-
-private struct HandOverlay: View {
+struct HandOverlay: View {
     let frame: HandFrame
+    let showMap: Bool
     private static let chains: [[HandFrame.Joint]] = [
         [.wrist, .thumbCMC, .thumbMP, .thumbIP, .thumbTip],
         [.wrist, .indexMCP, .indexPIP, .indexDIP, .indexTip],
@@ -330,8 +304,9 @@ private struct HandOverlay: View {
                     }
                 }
             }
-            context.stroke(lines, with: .color(.mint), lineWidth: 2)
+            if showMap { context.stroke(lines, with: .color(.mint), lineWidth: 2) }
             for (key, p) in points {
+                if !showMap && key != .indexTip { continue }
                 context.fill(Path(ellipseIn: CGRect(x: p.x-3, y: p.y-3, width: 6, height: 6)), with: .color(.white))
                 if key == .indexTip {
                     context.stroke(Path(ellipseIn: CGRect(x: p.x-15, y: p.y-15, width: 30, height: 30)),

@@ -1094,6 +1094,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let workspace = SpatialWorkspace()
 
     @objc private func showWorkspace() { workspace.show() }
+    @objc private func restoreDisplays() { workspace.veil.restore() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         workspace.interruptAssistant = { [weak self] in
@@ -1555,6 +1556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = statusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Christmas")
         let menu = NSMenu()
+        menu.addItem(withTitle: "Restore displays", action: #selector(restoreDisplays), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Christmas workspace", action: #selector(showWorkspace), keyEquivalent: "").target = self
         menu.addItem(.separator())
         if workspace.assistantStarted {
