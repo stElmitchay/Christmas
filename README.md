@@ -10,3 +10,15 @@ A 48-hour experiment in teaching a Mac to understand movement in a room, recogni
 | Room control | Can a deliberate signal across the room control a light or change a work status? |
 
 Start with synthetic scenarios. Compare simple rules and trained models on separate, staged sessions. Keep footage, model files and experiment records out of Git. Label simulated, replayed and live results separately.
+
+## Stage 01 · First walks
+
+Open [the offline worksheet](experiments/first-walks.html) locally. Predict the three walks before running any model. It uses no camera, network or storage.
+
+## Design references
+
+- [JARVIS demo](https://x.com/nisshp27/status/2133300937062322190) — explore a mirrored workspace with app icons on both sides, glanceable cards and a single focused app.
+- [Freefall](https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71) — first candidate for executing approved Mac actions through MCP.
+- [Skyfall](https://github.com/PycKamil/skyfall) — compare on-device action proposals and memory use against Freefall before enabling either.
+
+Neither integration is active. Keep screen protection and the emergency stop independent of computer control.
