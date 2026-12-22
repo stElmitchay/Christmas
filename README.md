@@ -23,7 +23,7 @@ bash scripts/build_app.sh --release
 open build/Christmas.app
 ```
 
-The workspace opens with the camera and assistant off. Click a card or start the camera, show one open hand and move your index fingertip over a card. Hold a pinch briefly to select. Open your fingers before the next selection. The [spatial interface reference](https://x.com/nisshp27/status/2133300937062322190) inspired this layout.
+The workspace opens with the camera and assistant off. Click a card or start the camera, show one open hand and move your index fingertip over a card. Pinch until the card shows a checkmark. The card stays targeted through small movements and brief tracking gaps. Open your fingers before selecting again. Selection alone never launches an app. The [spatial interface reference](https://x.com/nisshp27/status/2133300937062322190) inspired this layout.
 
 Start assistant launches setup for local models and permissions. Christmas keeps its own settings and model directory. Use the explicit request button to send a selected app to the existing Skyfall session. Preview mode proposes the action. Live mode can operate the Mac. Stop with Shift-Command-Escape when the assistant is running. Close or minimize the workspace to stop camera capture. Return via the sparkle menu.
 

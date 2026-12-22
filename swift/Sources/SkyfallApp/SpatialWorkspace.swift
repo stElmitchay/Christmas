@@ -33,8 +33,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private let camera = HandCamera()
     private var window: NSWindow?
     private var generation = 0
-    private var armed = false
-    private var pinchStart: Double?
+    private var pinch = PinchSelector()
+    var progress: Double { pinch.progress }
     private var watchdog: Task<Void, Never>?
 
     func show() {
@@ -54,6 +54,11 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        pinch = PinchSelector()
+        hover = nil
+    }
+
     func windowWillClose(_ notification: Notification) { stop() }
     func windowDidMiniaturize(_ notification: Notification) { stop() }
 
@@ -63,8 +68,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         camera.stop()
         running = false
         frame = nil
-        armed = false
-        pinchStart = nil
+        pinch = PinchSelector()
         selected = nil
         hover = nil
         status = "Camera off"
@@ -109,38 +113,38 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     func select(_ app: WorkspaceApp) {
         selected = app
-        armed = false
-        pinchStart = nil
+        pinch = PinchSelector()
     }
 
     private func update(_ sample: HandFrame) {
         guard ProcessInfo.processInfo.systemUptime - sample.timestamp < 0.5 else { return }
-        if sample.timestamp - (frame?.timestamp ?? 0) > 0.3 {
-            armed = false
-            pinchStart = nil
-        }
         frame = sample
+        guard window?.isKeyWindow == true else {
+            status = "Click here to resume gestures"
+            return
+        }
         let target = WorkspaceApp.allCases.first { app in
             guard let tip = sample.tip else { return false }
             return abs(tip.x - app.anchor.x) < 0.115 && abs(tip.y - app.anchor.y) < 0.145
         }
-        if target != hover { pinchStart = nil }
-        hover = target
-        guard let ratio = sample.pinchRatio else {
-            armed = false
-            pinchStart = nil
-            status = "Show one hand"
+        let ratio = sample.pinchRatio
+        if let app = pinch.update(time: sample.timestamp, tip: sample.tip, ratio: ratio, target: target) {
+            select(app)
+            status = "Selected " + app.rawValue
             return
         }
-        status = "Tracking · \(sample.points.count) joints"
-        if ratio > 0.55 { armed = true }
-        guard armed, let target, ratio < 0.32, window?.isKeyWindow == true else {
-            pinchStart = nil
-            return
+        hover = pinch.locked ?? target
+        if let app = pinch.locked {
+            status = "Pinching " + app.rawValue
+        } else if ratio == nil {
+            status = "Show thumb, index and palm"
+        } else if !pinch.ready {
+            status = "Open fingers to rearm"
+        } else if let target {
+            status = "Pinch for " + target.rawValue
+        } else {
+            status = "Point at a card"
         }
-        if let start = pinchStart {
-            if sample.timestamp - start >= 0.2 { select(target) }
-        } else { pinchStart = sample.timestamp }
     }
 
     func sendSelection() {
@@ -151,6 +155,12 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
 private struct WorkspaceView: View {
     @ObservedObject var workspace: SpatialWorkspace
+    private var hint: String {
+        guard workspace.selected != nil else { return "Hold until the checkmark appears, then release." }
+        guard workspace.assistantStarted else { return "Start the assistant to preview or open the app." }
+        return workspace.live ? "Confirm with Request open." : "Preview only. Enable Live mode to open apps."
+    }
+
     private let mint = Color(red: 0.42, green: 0.95, blue: 0.79)
 
     var body: some View {
@@ -189,6 +199,16 @@ private struct WorkspaceView: View {
                             }
                             .frame(width: size.width * 0.23, height: size.height * 0.29)
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+                            .overlay(alignment: .topTrailing) {
+                                if hover && workspace.progress > 0 {
+                                    Circle().trim(from: 0, to: workspace.progress)
+                                        .stroke(mint, lineWidth: 4).rotationEffect(.degrees(-90))
+                                        .frame(width: 24, height: 24).padding(10)
+                                } else if selected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.title2).foregroundStyle(mint).padding(8)
+                                }
+                            }
                             .overlay(RoundedRectangle(cornerRadius: 22)
                                 .stroke(selected ? mint : .white.opacity(hover ? 0.95 : 0.18), lineWidth: hover || selected ? 3 : 1))
                         }
@@ -204,8 +224,8 @@ private struct WorkspaceView: View {
             .clipShape(RoundedRectangle(cornerRadius: 25))
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(workspace.selected?.rawValue ?? "Point at a card and pinch").font(.headline)
-                    Text("Release to rearm. Select a card before sending a request.").foregroundStyle(.secondary)
+                    Text(workspace.selected.map { $0.rawValue + " selected" } ?? "Point at a card and pinch").font(.headline)
+                    Text(hint).foregroundStyle(.secondary).font(.callout)
                 }
                 Spacer()
                 if workspace.assistantStarted {
