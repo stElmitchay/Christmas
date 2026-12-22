@@ -120,10 +120,11 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func requestAccessibilityPermission() {
-        // Trigger native macOS Accessibility trust prompt without referencing non-Sendable C globals.
+        // Trigger native macOS Accessibility + PostEvent trust prompts without referencing non-Sendable C globals.
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
-        if let url = URL(string: "x-apple.systemsettings:com.apple.preference.security?Privacy_Accessibility") {
+        _ = CGRequestPostEventAccess()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
         refreshAccessibility()
