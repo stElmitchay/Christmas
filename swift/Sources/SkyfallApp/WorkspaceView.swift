@@ -592,130 +592,221 @@ private struct RoomSceneView: View {
     }
 }
 
-// MARK: - Task 05 · Gesture Training Lab, Proximity Calibration & Desktop Shortcuts
+// MARK: - Task 05 · Hands-Free Gesture Training Studio, Proximity Calibration & Desktop Shortcuts
 
 private struct TrainSceneView: View {
     @ObservedObject var workspace: SpatialWorkspace
     @ObservedObject var recorder: GestureDatasetRecorder
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("GESTURE LAB · OPERATOR PROXIMITY, SPACES & 30×69 RECORDER", systemImage: "brain.head.profile")
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Label("GESTURE TRAINING STUDIO · 12 CLASSES · 30×69 LANDMARKS", systemImage: "brain.head.profile")
                     .font(.caption.monospaced().weight(.bold))
                     .foregroundStyle(frost)
                 Spacer()
+                Toggle("Beep cues", isOn: $recorder.soundCues)
+                    .toggleStyle(.switch).controlSize(.mini).tint(.teal)
                 Toggle("Trackpad ballistic", isOn: $workspace.ballisticCursor)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .tint(.teal)
+                    .toggleStyle(.switch).controlSize(.mini).tint(.teal)
             }
 
             HStack(spacing: 12) {
-                // Live proximity calibration preview
+                // Live camera preview with huge countdown/capture overlay + proximity badge
                 VStack(alignment: .leading, spacing: 6) {
-                    ZStack(alignment: .bottomLeading) {
+                    ZStack {
                         if let frame = workspace.frame {
                             Image(decorative: frame.image, scale: 1).resizable()
                             HandOverlay(frame: frame, showMap: true, pinchRatio: workspace.currentPinchRatio)
                         } else {
-                            Color.black.opacity(0.4)
+                            Color.black.opacity(0.45)
                         }
-                        HStack(spacing: 8) {
-                            Text(workspace.liveOperatorPalmPx.map { "Palm: \(Int($0)) px" } ?? "No foreground hand")
-                            Text("Gate ≥ \(Int(workspace.minOperatorPalmPx)) px").foregroundStyle(frost)
-                            if workspace.ignoredBystanders > 0 {
-                                Text("· \(workspace.ignoredBystanders) far ignored").foregroundStyle(.orange)
+                        phaseOverlay
+                        VStack {
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Text(workspace.liveOperatorPalmPx.map { "Palm \(Int($0))px" } ?? "No desk hand")
+                                Text("Gate ≥\(Int(workspace.minOperatorPalmPx))px").foregroundStyle(frost)
+                                if workspace.ignoredBystanders > 0 {
+                                    Text("· \(workspace.ignoredBystanders) far blocked").foregroundStyle(.orange)
+                                }
+                                Spacer()
+                                if recorder.recording {
+                                    Text("Frames: \(recorder.currentClipValidFrames)/30")
+                                        .foregroundStyle(recorder.currentClipValidFrames >= 30 ? frost : .orange)
+                                }
                             }
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(.black.opacity(0.75), in: Capsule())
+                            .padding(6)
                         }
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(.black.opacity(0.72), in: Capsule())
-                        .padding(8)
                     }
-                    .frame(height: 170)
+                    .frame(height: 178)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.14)))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(phaseBorderColor, lineWidth: recorder.recording ? 3 : 1))
 
                     HStack(spacing: 8) {
-                        Button("Calibrate my desk distance") {
+                        Button("Calibrate desk distance") {
                             workspace.calibrateDeskDistance()
                         }
-                        .buttonStyle(.borderedProminent).tint(.teal)
-                        .controlSize(.small)
-                        Text("Blocks anyone farther behind you from controlling your Mac.")
-                            .font(.caption2).foregroundStyle(.secondary)
+                        .buttonStyle(.bordered).controlSize(.small)
+                        Button("Undo last clip") {
+                            recorder.undoLastClip()
+                        }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .disabled(recorder.recording || recorder.lastClipID == nil)
+                        Spacer()
+                        Text("Train: \(recorder.inventory.totalWindowsBySplit[.train, default: 0])w · Dev: \(recorder.inventory.totalWindowsBySplit[.dev, default: 0])w · Eval: \(recorder.inventory.totalWindowsBySplit[.eval, default: 0])w")
+                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity)
 
-                // Desktop & App Shortcuts + 3-Finger Cheat Sheet
+                // Hands-free batch controls
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("DESKTOPS & APPS (3-FINGER SWIPE OR CLICK)")
+                    Text("SESSION & SPLIT (KEEP SESSIONS SEPARATE)")
                         .font(.caption2.monospaced().weight(.semibold))
                         .foregroundStyle(.secondary)
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                        ForEach([MacShortcutAction.desktopLeft, .desktopRight, .missionControl, .appExpose, .nextApp, .browserBack, .browserForward, .undo]) { action in
-                            Button {
-                                workspace.runMacShortcut(action)
-                            } label: {
-                                Label(action.rawValue, systemImage: action.symbol)
-                                    .font(.caption2.weight(.semibold))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                    HStack(spacing: 6) {
+                        TextField("train-01", text: $recorder.sessionID)
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(recorder.recording)
+                        Picker("Split", selection: $recorder.split) {
+                            ForEach(DatasetSplit.allCases) { s in Text(s.rawValue.uppercased()).tag(s) }
                         }
+                        .labelsHidden().frame(width: 82)
+                        .disabled(recorder.recording)
                     }
-                    Text("3 fingers ←/→ switches Desktops · ↑ Mission Control · ↓ App Windows")
-                        .font(.caption2).foregroundStyle(frost)
-                }
-                .padding(10)
-                .frame(width: 280)
-                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-            }
 
-            // 30x69 Landmark Dataset Recorder (Task 05)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("30×69 LANDMARK RECORDER (ANONYMOUS JSONL · NO VIDEO)")
+                    Text("TARGET GESTURE & REPS")
                         .font(.caption2.monospaced().weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    TextField("session-01", text: $recorder.sessionID)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 110)
-                    Picker("Split", selection: $recorder.split) {
-                        ForEach(DatasetSplit.allCases) { s in Text(s.rawValue.uppercased()).tag(s) }
-                    }
-                    .labelsHidden().frame(width: 85)
-                }
-
-                HStack(spacing: 8) {
                     Picker("Class", selection: $recorder.activeLabel) {
                         ForEach(GestureClass.allCases) { cls in
-                            let count = recorder.savedCounts[cls, default: 0]
-                            Text("\(cls.displayName) (\(count))").tag(cls)
+                            let count = recorder.inventory.clipCountsByClass[recorder.split]?[cls] ?? 0
+                            Text("\(cls.displayName) [\(count)]").tag(cls)
                         }
                     }
                     .labelsHidden()
-                    Button(recorder.recording ? "Recording…" : "Record 1.6s Clip") {
-                        recorder.startClip(durationSeconds: 1.6)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(recorder.recording ? .orange : .teal)
-                    .disabled(recorder.recording || !workspace.running)
-                }
+                    .disabled(recorder.recording)
 
+                    HStack(spacing: 6) {
+                        Picker("Reps", selection: $recorder.batchReps) {
+                            Text("1 rep").tag(1)
+                            Text("10 reps").tag(10)
+                            Text("20 reps").tag(20)
+                        }
+                        .labelsHidden().frame(width: 82)
+                        .disabled(recorder.recording)
+
+                        if recorder.recording {
+                            Button("Stop Batch") { recorder.stop() }
+                                .buttonStyle(.borderedProminent).tint(.orange)
+                                .frame(maxWidth: .infinity)
+                        } else {
+                            Button("Start Batch") { recorder.startBatch() }
+                                .buttonStyle(.borderedProminent).tint(.teal)
+                                .frame(maxWidth: .infinity)
+                                .disabled(!workspace.running)
+                        }
+                    }
+
+                    Button("Record 30s Continuous Idle (Hard Negatives)") {
+                        recorder.startContinuousIdle(durationSeconds: 30)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    .disabled(recorder.recording || !workspace.running)
+
+                    Text(recorder.lastMessage)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(frost)
+                        .lineLimit(2)
+                }
+                .padding(10)
+                .frame(width: 305)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            // 12-class clip coverage grid for the selected split
+            VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(recorder.lastMessage).font(.caption2.monospaced()).foregroundStyle(frost)
+                    Text("\(recorder.split.rawValue.uppercased()) COVERAGE BY CLASS (CLICK A TILE TO SELECT · TARGET 30+ CMD / 60+ IDLE)")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
                     Spacer()
-                    Text("Train: python3 studio/experiments/train_gestures.py")
-                        .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    Text("python3 studio/experiments/train_gestures.py")
+                        .font(.caption2.monospaced()).foregroundStyle(frost)
+                }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 6), spacing: 5) {
+                    ForEach(GestureClass.allCases) { cls in
+                        let count = recorder.inventory.clipCountsByClass[recorder.split]?[cls] ?? 0
+                        let target = recorder.split == .train ? cls.targetClipsPerTrain : max(10, cls.targetClipsPerTrain / 2)
+                        let selected = recorder.activeLabel == cls
+                        let done = count >= target
+                        Button {
+                            if !recorder.recording { recorder.activeLabel = cls }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(cls.shortName).font(.caption2.weight(.semibold)).lineLimit(1)
+                                Text("\(count)/\(target)")
+                                    .font(.caption2.monospaced().weight(.bold))
+                                    .foregroundStyle(done ? frost : .secondary)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(selected ? frost.opacity(0.22) : .white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(selected ? frost : (done ? frost.opacity(0.4) : .white.opacity(0.08)), lineWidth: selected ? 1.5 : 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
+            .padding(9)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private var phaseBorderColor: Color {
+        switch recorder.phase {
+        case .idle: .white.opacity(0.14)
+        case .countdown: .yellow
+        case .capturing: frost
+        case .rest: .indigo
+        }
+    }
+
+    @ViewBuilder
+    private var phaseOverlay: some View {
+        switch recorder.phase {
+        case .idle:
+            EmptyView()
+        case let .countdown(rem, rep, total):
+            VStack(spacing: 4) {
+                Text("GET READY · REP \(rep)/\(total)").font(.caption.monospaced().weight(.bold)).foregroundStyle(.yellow)
+                Text(String(format: "%.1fs", rem)).font(.system(size: 36, weight: .bold, design: .monospaced)).foregroundStyle(.yellow)
+                Text(recorder.activeLabel.displayName).font(.caption.weight(.semibold))
+            }
+            .padding(12)
+            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
+        case let .capturing(rem, rep, total, isIdle):
+            VStack(spacing: 4) {
+                Text(isIdle ? "ACT NATURALLY (TYPE / REST / MOVE)" : "PERFORM NOW · REP \(rep)/\(total)")
+                    .font(.caption.monospaced().weight(.bold)).foregroundStyle(frost)
+                Text(String(format: "%.1fs", rem)).font(.system(size: 34, weight: .bold, design: .monospaced)).foregroundStyle(frost)
+                Text(recorder.activeLabel.displayName).font(.caption.weight(.semibold))
+            }
+            .padding(12)
+            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+        case let .rest(rem, rep, total):
+            VStack(spacing: 4) {
+                Text("RELAX · NEXT REP \(rep + 1)/\(total)").font(.caption.monospaced().weight(.bold)).foregroundStyle(.white)
+                Text(String(format: "%.1fs", rem)).font(.title2.monospaced().bold()).foregroundStyle(.secondary)
+            }
             .padding(10)
-            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 12))
         }
     }
 }

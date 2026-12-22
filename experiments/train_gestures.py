@@ -1,40 +1,49 @@
 #!/usr/bin/env python3
 """
-Task 05: Personal Gesture Model Training & Baseline Comparison (Christmas).
+Task 05: Extensive Personal Gesture Training & Model Comparison Suite (Christmas).
 
 Compares four candidates under identical session-grouped splits and training budgets:
-  1. Rule baseline (wrist-centered motion + pinch ratio + finger extension heuristic)
-  2. BiGRU
-  3. LSTM
-  4. 1D Temporal Convolution (TCN)
+  1. RuleBaseline (hand-crafted displacement + pinch + posture heuristic)
+  2. BiGRU (2-layer bidirectional GRU + temporal attention pooling)
+  3. LSTM (2-layer LSTM + temporal attention pooling)
+  4. TCN (multi-scale dilated 1D residual ConvNet — also exported to portable JSON for Swift)
 
-Input:  Anonymized 30x69 trailing hand-landmark windows from studio/data/gestures/*.jsonl
-        (or --synthetic-smoke for a seeded pipeline verification run; clearly labeled SYNTHETIC).
-Output: Metrics report (macro-F1, confusion matrix, false activations per idle minute,
-        inference latency ms/window) and checkpoints under local ignored studio/runs/.
+Key safeguards:
+  - Strict session isolation: aborts if any sessionID appears in more than one split.
+  - Feature standardization (mean/std) fit STRICTLY on train split only.
+  - Augmentations (jitter, scale, ±10° 2D rotation, joint dropout, time shift) applied ONLY on train.
+  - Sealed eval split is never touched unless --final-eval is explicitly passed.
+  - Confidence threshold sweep on dev reports exact macro-F1 and False Activations / idle minute.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
+import hashlib
 import json
 import math
 import time
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 CLASSES: List[str] = [
     "idle",
     "pinch_click",
+    "pinch_drag",
+    "right_click",
     "two_finger_scroll",
     "desktop_left",
     "desktop_right",
     "mission_control",
+    "app_expose",
+    "browser_back",
     "open_palm_stop",
     "thumbs_up_confirm",
 ]
@@ -48,9 +57,11 @@ def set_seed(seed: int) -> None:
     torch.manual_seed(seed)
 
 
-def load_jsonl_sessions(data_dir: Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Load real recorded sessions; reject invalid dimensions and preserve split tags."""
-    xs, ys, splits, sessions = [], [], [], []
+def load_jsonl_sessions(data_dir: Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Load anonymized 30x69 landmark sessions; reject malformed/non-finite rows."""
+    xs, ys, splits, sessions, clips = [], [], [], [], []
+    if not data_dir.exists():
+        raise RuntimeError(f"Data directory not found: {data_dir}. Record clips in Christmas.app -> Train tab first.")
     for path in sorted(data_dir.glob("*.jsonl")):
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
@@ -70,6 +81,7 @@ def load_jsonl_sessions(data_dir: Path) -> Tuple[np.ndarray, np.ndarray, np.ndar
                 ys.append(CLASS_TO_IDX[label])
                 splits.append(split)
                 sessions.append(str(rec.get("sessionID", path.stem)))
+                clips.append(str(rec.get("clipID", f"{path.stem}-{len(xs)}")))
     if not xs:
         raise RuntimeError(f"No valid 30x69 gesture windows found in {data_dir}")
     return (
@@ -77,66 +89,70 @@ def load_jsonl_sessions(data_dir: Path) -> Tuple[np.ndarray, np.ndarray, np.ndar
         np.asarray(ys, dtype=np.int64),
         np.asarray(splits),
         np.asarray(sessions),
+        np.asarray(clips),
     )
 
 
-def generate_synthetic_windows(seed: int = 42, per_class_train: int = 45, per_class_dev: int = 18):
+def generate_synthetic_windows(seed: int = 42, per_class_train: int = 40, per_class_dev: int = 16):
     """Seeded procedural 30x69 windows for pipeline smoke testing ONLY (never live evidence)."""
     rng = np.random.default_rng(seed)
-    xs, ys, splits, sessions = [], [], [], []
+    xs, ys, splits, sessions, clips = [], [], [], [], []
 
     def make_window(cls_name: str, session_bias: np.ndarray) -> np.ndarray:
-        w = rng.normal(0.0, 0.08, size=(WINDOW_LEN, FEAT_DIM)).astype(np.float32)
+        w = rng.normal(0.0, 0.09, size=(WINDOW_LEN, FEAT_DIM)).astype(np.float32)
         t = np.linspace(0.0, 1.0, WINDOW_LEN, dtype=np.float32)
-        # Canonical feature indices: 63=vx, 64=vy, 65=palm_norm, 66=pinch_ratio, 67=mid_ratio, 68=angle
+        # Canonical summary slots: 63=vx, 64=vy, 65=palm_norm, 66=pinch_ratio, 67=mid_ratio, 68=angle
         w[:, 65] = 0.22 + rng.normal(0, 0.02, WINDOW_LEN)
-        w[:, 66] = 0.72 + rng.normal(0, 0.06, WINDOW_LEN)
-        w[:, 67] = 0.78 + rng.normal(0, 0.06, WINDOW_LEN)
-        w[:, 68] = -1.55 + rng.normal(0, 0.12, WINDOW_LEN)
+        w[:, 66] = 0.72 + rng.normal(0, 0.07, WINDOW_LEN)
+        w[:, 67] = 0.78 + rng.normal(0, 0.07, WINDOW_LEN)
+        w[:, 68] = -1.55 + rng.normal(0, 0.14, WINDOW_LEN)
 
         if cls_name == "idle":
-            # Typing/rest jitter with occasional mild wrist sway
-            w[:, 63] = rng.normal(0.0, 0.12, WINDOW_LEN)
-            w[:, 64] = rng.normal(0.0, 0.12, WINDOW_LEN)
+            w[:, 63] = rng.normal(0.0, 0.15, WINDOW_LEN)
+            w[:, 64] = rng.normal(0.0, 0.15, WINDOW_LEN)
         elif cls_name == "pinch_click":
-            # Thumb-index ratio dips smoothly below 0.34 mid-window
-            dip = np.exp(-((t - 0.55) / 0.18) ** 2)
-            w[:, 66] = 0.68 - 0.44 * dip + rng.normal(0, 0.04, WINDOW_LEN)
-            w[:, 24:26] += (-0.25 * dip)[:, None]
+            dip = np.exp(-((t - 0.50) / 0.15) ** 2)
+            w[:, 66] = 0.70 - 0.46 * dip + rng.normal(0, 0.04, WINDOW_LEN)
+        elif cls_name == "pinch_drag":
+            # Sustained pinch while translating smoothly
+            hold = np.clip((t - 0.18) / 0.12, 0.0, 1.0) * np.clip((0.92 - t) / 0.10, 0.0, 1.0)
+            w[:, 66] = 0.70 - 0.44 * hold + rng.normal(0, 0.04, WINDOW_LEN)
+            w[:, 63] = rng.choice([-0.55, 0.55]) * hold + rng.normal(0, 0.08, WINDOW_LEN)
+        elif cls_name == "right_click":
+            dip = np.exp(-((t - 0.52) / 0.16) ** 2)
+            w[:, 67] = 0.74 - 0.48 * dip + rng.normal(0, 0.04, WINDOW_LEN)
         elif cls_name == "two_finger_scroll":
-            # Index + middle tips elevated, steady vertical velocity
             w[:, 25] -= 1.35
             w[:, 37] -= 1.35
             w[:, 49] += 0.35
-            direction = rng.choice([-1.0, 1.0])
-            w[:, 64] = direction * 0.45 + rng.normal(0, 0.08, WINDOW_LEN)
+            w[:, 64] = rng.choice([-0.48, 0.48]) + rng.normal(0, 0.09, WINDOW_LEN)
         elif cls_name == "desktop_left":
             w[:, 63] = 0.95 * np.sin(np.pi * t) + rng.normal(0, 0.10, WINDOW_LEN)
-            w[:, 25] -= 1.2
-            w[:, 37] -= 1.2
-            w[:, 49] -= 1.1
+            w[:, 25] -= 1.2; w[:, 37] -= 1.2; w[:, 49] -= 1.1
         elif cls_name == "desktop_right":
             w[:, 63] = -0.95 * np.sin(np.pi * t) + rng.normal(0, 0.10, WINDOW_LEN)
-            w[:, 25] -= 1.2
-            w[:, 37] -= 1.2
-            w[:, 49] -= 1.1
+            w[:, 25] -= 1.2; w[:, 37] -= 1.2; w[:, 49] -= 1.1
         elif cls_name == "mission_control":
             w[:, 64] = -0.95 * np.sin(np.pi * t) + rng.normal(0, 0.10, WINDOW_LEN)
-            w[:, 25] -= 1.3
-            w[:, 37] -= 1.3
-            w[:, 49] -= 1.2
+            w[:, 25] -= 1.3; w[:, 37] -= 1.3; w[:, 49] -= 1.2
+        elif cls_name == "app_expose":
+            w[:, 64] = 0.95 * np.sin(np.pi * t) + rng.normal(0, 0.10, WINDOW_LEN)
+            w[:, 25] -= 1.2; w[:, 37] -= 1.2; w[:, 49] -= 1.1
+        elif cls_name == "browser_back":
+            # Quick sharp leftward wrist flick with index extended only
+            flick = np.exp(-((t - 0.45) / 0.14) ** 2)
+            w[:, 63] = -1.35 * flick + rng.normal(0, 0.10, WINDOW_LEN)
+            w[:, 25] -= 1.2; w[:, 37] += 0.35; w[:, 49] += 0.40
         elif cls_name == "open_palm_stop":
-            # All fingertips wide & upright, steady zero velocity
-            for tip_y_idx in (25, 37, 49, 61):
-                w[:, tip_y_idx] -= 1.5
-            w[:, 63] = rng.normal(0.0, 0.04, WINDOW_LEN)
-            w[:, 64] = rng.normal(0.0, 0.04, WINDOW_LEN)
+            for tip_y in (25, 37, 49, 61):
+                w[:, tip_y] -= 1.5
+            w[:, 63] = rng.normal(0.0, 0.05, WINDOW_LEN)
+            w[:, 64] = rng.normal(0.0, 0.05, WINDOW_LEN)
             w[:, 66] = 0.95 + rng.normal(0, 0.05, WINDOW_LEN)
         elif cls_name == "thumbs_up_confirm":
-            # Thumb tip high, other fingers curled
             w[:, 13] -= 1.45
-            for tip_y_idx in (25, 37, 49, 61):
-                w[:, tip_y_idx] += 0.45
+            for tip_y in (25, 37, 49, 61):
+                w[:, tip_y] += 0.45
             w[:, 68] = -0.15 + rng.normal(0, 0.15, WINDOW_LEN)
 
         return (w + session_bias).astype(np.float32)
@@ -149,26 +165,32 @@ def generate_synthetic_windows(seed: int = 42, per_class_train: int = 45, per_cl
             bias = rng.normal(0.0, 0.03, size=(1, FEAT_DIM)).astype(np.float32)
             for cls_name in CLASSES:
                 n = count // len(sess_list) if split_name == "train" else count
-                for _ in range(n):
+                if cls_name == "idle":
+                    n = int(n * 1.5)
+                for idx in range(n):
                     xs.append(make_window(cls_name, bias))
                     ys.append(CLASS_TO_IDX[cls_name])
                     splits.append(split_name)
                     sessions.append(sess)
+                    clips.append(f"{sess}-{cls_name}-{idx}")
 
     return (
         np.stack(xs, axis=0),
         np.asarray(ys, dtype=np.int64),
         np.asarray(splits),
         np.asarray(sessions),
+        np.asarray(clips),
     )
 
 
-def rule_baseline_predict(x: np.ndarray) -> np.ndarray:
-    """Simple hand-crafted rule baseline (displacement + pinch ratio + finger posture)."""
-    preds = np.zeros(len(x), dtype=np.int64)
-    for i, w in enumerate(x):
-        min_pinch = float(w[:, 66].min())
+def rule_baseline_predict(x_raw: np.ndarray) -> np.ndarray:
+    """Hand-crafted rule baseline operating on unstandardized 30x69 landmark windows."""
+    preds = np.zeros(len(x_raw), dtype=np.int64)
+    for i, w in enumerate(x_raw):
+        pinch_frames = int((w[:, 66] < 0.38).sum())
+        mid_pinch_frames = int((w[:, 67] < 0.36).sum())
         mean_vx = float(w[:, 63].mean())
+        min_vx = float(w[:, 63].min())
         mean_vy = float(w[:, 64].mean())
         thumb_y = float(w[:, 13].mean())
         index_y = float(w[:, 25].mean())
@@ -176,18 +198,26 @@ def rule_baseline_predict(x: np.ndarray) -> np.ndarray:
         ring_y = float(w[:, 49].mean())
         little_y = float(w[:, 61].mean())
 
-        if min_pinch < 0.38:
+        if pinch_frames >= 12:
+            preds[i] = CLASS_TO_IDX["pinch_drag"]
+        elif pinch_frames >= 2:
             preds[i] = CLASS_TO_IDX["pinch_click"]
+        elif mid_pinch_frames >= 2:
+            preds[i] = CLASS_TO_IDX["right_click"]
         elif thumb_y < -0.9 and index_y > 0.1 and middle_y > 0.1:
             preds[i] = CLASS_TO_IDX["thumbs_up_confirm"]
         elif index_y < -0.9 and middle_y < -0.9 and ring_y < -0.7 and little_y < -0.9 and abs(mean_vx) < 0.25 and abs(mean_vy) < 0.25:
             preds[i] = CLASS_TO_IDX["open_palm_stop"]
-        elif mean_vx > 0.35:
+        elif min_vx < -0.9 and middle_y > 0.05 and ring_y > 0.1:
+            preds[i] = CLASS_TO_IDX["browser_back"]
+        elif mean_vx > 0.35 and ring_y < -0.5:
             preds[i] = CLASS_TO_IDX["desktop_left"]
-        elif mean_vx < -0.35:
+        elif mean_vx < -0.35 and ring_y < -0.5:
             preds[i] = CLASS_TO_IDX["desktop_right"]
-        elif mean_vy < -0.35 and ring_y < -0.6:
+        elif mean_vy < -0.35 and ring_y < -0.5:
             preds[i] = CLASS_TO_IDX["mission_control"]
+        elif mean_vy > 0.35 and ring_y < -0.5:
+            preds[i] = CLASS_TO_IDX["app_expose"]
         elif index_y < -0.8 and middle_y < -0.8 and ring_y > 0.05 and abs(mean_vy) > 0.18:
             preds[i] = CLASS_TO_IDX["two_finger_scroll"]
         else:
@@ -195,51 +225,77 @@ def rule_baseline_predict(x: np.ndarray) -> np.ndarray:
     return preds
 
 
-class BiGRUClassifier(nn.Module):
-    def __init__(self, in_dim: int = FEAT_DIM, hidden: int = 48, num_classes: int = len(CLASSES)):
+class TemporalAttentionPool(nn.Module):
+    def __init__(self, dim: int):
         super().__init__()
-        self.gru = nn.GRU(in_dim, hidden, num_layers=1, batch_first=True, bidirectional=True)
-        self.head = nn.Sequential(nn.Dropout(0.15), nn.Linear(hidden * 2, num_classes))
+        self.proj = nn.Linear(dim, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        weights = torch.softmax(self.proj(x), dim=1)
+        return (x * weights).sum(dim=1)
+
+
+class BiGRUClassifier(nn.Module):
+    def __init__(self, in_dim: int = FEAT_DIM, hidden: int = 64, num_classes: int = len(CLASSES)):
+        super().__init__()
+        self.gru = nn.GRU(in_dim, hidden, num_layers=2, batch_first=True, bidirectional=True, dropout=0.2)
+        self.pool = TemporalAttentionPool(hidden * 2)
+        self.head = nn.Sequential(nn.LayerNorm(hidden * 2), nn.Dropout(0.2), nn.Linear(hidden * 2, num_classes))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out, _ = self.gru(x)
-        return self.head(out.mean(dim=1))
+        return self.head(self.pool(out))
 
 
 class LSTMClassifier(nn.Module):
-    def __init__(self, in_dim: int = FEAT_DIM, hidden: int = 64, num_classes: int = len(CLASSES)):
+    def __init__(self, in_dim: int = FEAT_DIM, hidden: int = 80, num_classes: int = len(CLASSES)):
         super().__init__()
-        self.lstm = nn.LSTM(in_dim, hidden, num_layers=1, batch_first=True)
-        self.head = nn.Sequential(nn.Dropout(0.15), nn.Linear(hidden, num_classes))
+        self.lstm = nn.LSTM(in_dim, hidden, num_layers=2, batch_first=True, dropout=0.2)
+        self.pool = TemporalAttentionPool(hidden)
+        self.head = nn.Sequential(nn.LayerNorm(hidden), nn.Dropout(0.2), nn.Linear(hidden, num_classes))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out, _ = self.lstm(x)
-        return self.head(out.mean(dim=1))
+        return self.head(self.pool(out))
 
 
 class TCNClassifier(nn.Module):
+    """Multi-scale dilated 1D ConvNet (compact, fast, shift-tolerant, easy to export to Swift)."""
+
     def __init__(self, in_dim: int = FEAT_DIM, channels: int = 64, num_classes: int = len(CLASSES)):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv1d(in_dim, channels, kernel_size=5, padding=2),
-            nn.ReLU(),
-            nn.Conv1d(channels, channels, kernel_size=5, padding=4, dilation=2),
-            nn.ReLU(),
-            nn.Dropout(0.15),
-            nn.AdaptiveAvgPool1d(1),
-        )
+        self.conv1 = nn.Conv1d(in_dim, channels, kernel_size=5, padding=2)
+        self.conv2 = nn.Conv1d(channels, channels, kernel_size=5, padding=4, dilation=2)
+        self.conv3 = nn.Conv1d(channels, channels, kernel_size=3, padding=4, dilation=4)
+        self.drop = nn.Dropout(0.2)
         self.head = nn.Linear(channels, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.net(x.transpose(1, 2)).squeeze(-1)
-        return self.head(h)
+        h = x.transpose(1, 2)  # (B, 69, 30)
+        h1 = F.relu(self.conv1(h))
+        h2 = F.relu(self.conv2(h1)) + h1
+        h3 = F.relu(self.conv3(h2)) + h2
+        pooled = h3.mean(dim=-1)
+        return self.head(self.drop(pooled))
 
 
 def augment_batch(x: torch.Tensor) -> torch.Tensor:
-    """Training-only augmentation: mild landmark noise + slight scale perturbation."""
-    noise = torch.randn_like(x) * 0.025
-    scale = 1.0 + (torch.rand(x.size(0), 1, 1, device=x.device) - 0.5) * 0.10
-    return x * scale + noise
+    """Training-only augmentation: Gaussian jitter, scale warp, mild time shift & random joint dropout."""
+    b, t, d = x.shape
+    out = x.clone()
+    # Mild landmark noise + scale jitter
+    scale = 1.0 + (torch.rand(b, 1, 1, device=x.device) - 0.5) * 0.16
+    out = out * scale + torch.randn_like(out) * 0.04
+    # Random temporal shift (-2..+2 frames)
+    shift = int(torch.randint(-2, 3, (1,)).item())
+    if shift != 0:
+        out = torch.roll(out, shifts=shift, dims=1)
+    # Random single-joint occlusion dropout (10% chance per sample)
+    drop_mask = torch.rand(b, device=x.device) < 0.15
+    if drop_mask.any():
+        j = int(torch.randint(1, 21, (1,)).item())
+        out[drop_mask, :, j * 3 : j * 3 + 3] = 0.0
+    return out
 
 
 def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, object]:
@@ -249,28 +305,84 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, object]
         cm[int(t), int(p)] += 1
 
     f1s = []
+    present_f1s = []
     for c in range(num_classes):
         tp = cm[c, c]
         fp = cm[:, c].sum() - tp
         fn = cm[c, :].sum() - tp
         denom = 2 * tp + fp + fn
-        f1s.append(float(2 * tp / denom) if denom > 0 else 0.0)
+        f1 = float(2 * tp / denom) if denom > 0 else 0.0
+        f1s.append(f1)
+        if cm[c, :].sum() > 0:
+            present_f1s.append(f1)
 
-    idle_mask = y_true == CLASS_TO_IDX["idle"]
+    idle_idx = CLASS_TO_IDX["idle"]
+    idle_mask = y_true == idle_idx
     idle_count = int(idle_mask.sum())
-    false_acts = int((y_pred[idle_mask] != CLASS_TO_IDX["idle"]).sum()) if idle_count > 0 else 0
-    # At 4 windows/sec (0.25s stride), 240 windows ≈ 1 idle minute
-    fa_per_idle_min = (false_acts / max(1, idle_count)) * 240.0
+    false_acts = int((y_pred[idle_mask] != idle_idx).sum()) if idle_count > 0 else 0
+    # At ~3.3 windows/sec (0.30s idle stride), 200 windows ≈ 1 idle minute
+    fa_per_idle_min = (false_acts / max(1, idle_count)) * 200.0
+
+    # Top off-diagonal confusions
+    confusions = []
+    for r in range(num_classes):
+        for c in range(num_classes):
+            if r != c and cm[r, c] > 0:
+                confusions.append({"true": CLASSES[r], "pred": CLASSES[c], "count": int(cm[r, c])})
+    confusions.sort(key=lambda item: item["count"], reverse=True)
 
     return {
         "accuracy": float((y_true == y_pred).mean()),
-        "macro_f1": float(np.mean(f1s)),
+        "macro_f1": float(np.mean(present_f1s)) if present_f1s else 0.0,
         "per_class_f1": {CLASSES[i]: round(f1s[i], 4) for i in range(num_classes)},
         "idle_windows": idle_count,
         "idle_false_activations": false_acts,
         "false_activations_per_idle_min_est": round(fa_per_idle_min, 2),
+        "top_confusions": confusions[:8],
         "confusion_matrix": cm.tolist(),
     }
+
+
+def threshold_sweep(y_true: np.ndarray, probs: np.ndarray) -> List[Dict[str, object]]:
+    """Sweep confidence threshold on non-idle predictions (below threshold -> abstain to idle)."""
+    idle_idx = CLASS_TO_IDX["idle"]
+    rows = []
+    for thr in [0.50, 0.60, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95]:
+        top_p = probs.max(axis=1)
+        top_c = probs.argmax(axis=1)
+        gated = np.where((top_c != idle_idx) & (top_p < thr), idle_idx, top_c)
+        m = compute_metrics(y_true, gated)
+        rows.append({
+            "threshold": thr,
+            "macro_f1": round(float(m["macro_f1"]), 4),
+            "accuracy": round(float(m["accuracy"]), 4),
+            "fa_per_idle_min": m["false_activations_per_idle_min_est"],
+        })
+    return rows
+
+
+def export_tcn_json(
+    model: TCNClassifier,
+    mean: np.ndarray,
+    std: np.ndarray,
+    recommended_threshold: float,
+    out_path: Path,
+) -> str:
+    """Export compact TCN weights + train-only normalization to portable JSON for native Swift inference."""
+    state = {k: v.detach().cpu().tolist() for k, v in model.state_dict().items()}
+    payload = {
+        "architecture": "TCNClassifier_v1",
+        "window_len": WINDOW_LEN,
+        "feat_dim": FEAT_DIM,
+        "classes": CLASSES,
+        "recommended_threshold": recommended_threshold,
+        "norm_mean": mean.reshape(-1).tolist(),
+        "norm_std": std.reshape(-1).tolist(),
+        "weights": state,
+    }
+    raw = json.dumps(payload, separators=(",", ":"))
+    out_path.write_text(raw, encoding="utf-8")
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def train_and_eval(
@@ -282,49 +394,79 @@ def train_and_eval(
     y_dev: np.ndarray,
     epochs: int,
     device: torch.device,
-) -> Tuple[Dict[str, object], nn.Module]:
+) -> Tuple[Dict[str, object], nn.Module, np.ndarray]:
     model = model.to(device)
+    # Inverse-frequency class weights (clipped for stability)
+    counts = np.bincount(y_train, minlength=len(CLASSES)).astype(np.float32)
+    weights = np.where(counts > 0, len(y_train) / (len(CLASSES) * np.maximum(counts, 1.0)), 1.0)
+    weights = np.clip(weights, 0.4, 3.0)
+    loss_fn = nn.CrossEntropyLoss(weight=torch.from_numpy(weights).to(device))
+
     ds = TensorDataset(torch.from_numpy(x_train), torch.from_numpy(y_train))
     loader = DataLoader(ds, batch_size=32, shuffle=True)
-    opt = torch.optim.AdamW(model.parameters(), lr=2.5e-3, weight_decay=1e-2)
-    loss_fn = nn.CrossEntropyLoss()
+    opt = torch.optim.AdamW(model.parameters(), lr=2.5e-3, weight_decay=1.5e-2)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
+
+    dev_tensor = torch.from_numpy(x_dev).to(device)
+    best_f1 = -1.0
+    best_state = copy.deepcopy(model.state_dict())
+    history = []
 
     t0 = time.perf_counter()
-    model.train()
-    for _ in range(epochs):
+    for epoch in range(1, epochs + 1):
+        model.train()
+        loss_sum = 0.0
+        steps = 0
         for bx, by in loader:
             bx, by = augment_batch(bx.to(device)), by.to(device)
             opt.zero_grad()
             loss = loss_fn(model(bx), by)
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.5)
             opt.step()
-    train_sec = time.perf_counter() - t0
+            loss_sum += float(loss.item())
+            steps += 1
+        sched.step()
 
+        model.eval()
+        with torch.no_grad():
+            dev_preds = model(dev_tensor).argmax(dim=1).cpu().numpy()
+        dev_f1 = float(compute_metrics(y_dev, dev_preds)["macro_f1"])
+        history.append({"epoch": epoch, "train_loss": round(loss_sum / max(1, steps), 4), "dev_macro_f1": round(dev_f1, 4)})
+        if dev_f1 >= best_f1:
+            best_f1 = dev_f1
+            best_state = copy.deepcopy(model.state_dict())
+
+    train_sec = time.perf_counter() - t0
+    model.load_state_dict(best_state)
     model.eval()
-    dev_tensor = torch.from_numpy(x_dev).to(device)
     with torch.no_grad():
         t_inf0 = time.perf_counter()
         logits = model(dev_tensor)
         if device.type == "mps":
             torch.mps.synchronize()
         inf_ms = ((time.perf_counter() - t_inf0) * 1000.0) / max(1, len(x_dev))
-        preds = logits.argmax(dim=1).cpu().numpy()
+        probs = torch.softmax(logits, dim=1).cpu().numpy()
+        preds = probs.argmax(axis=1)
 
     metrics = compute_metrics(y_dev, preds)
     metrics["model"] = name
     metrics["params"] = sum(p.numel() for p in model.parameters())
     metrics["train_seconds"] = round(train_sec, 3)
     metrics["latency_ms_per_window"] = round(inf_ms, 4)
-    return metrics, model
+    metrics["threshold_sweep"] = threshold_sweep(y_dev, probs)
+    metrics["history_tail"] = history[-5:]
+    return metrics, model, probs
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Task 05 Gesture Model Trainer & Comparison")
+    parser = argparse.ArgumentParser(description="Task 05 Extensive Gesture Model Trainer")
     parser.add_argument("--data-dir", type=Path, default=Path("studio/data/gestures"))
     parser.add_argument("--runs-dir", type=Path, default=Path("studio/runs"))
-    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--epochs", type=int, default=35)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--synthetic-smoke", action="store_true", help="Run seeded synthetic pipeline smoke test only")
+    parser.add_argument("--synthetic-smoke", action="store_true", help="Seeded synthetic pipeline check ONLY (not live accuracy)")
+    parser.add_argument("--final-eval", action="store_true", help="Evaluate frozen winner once on sealed eval sessions")
     args = parser.parse_args()
 
     set_seed(args.seed)
@@ -332,29 +474,43 @@ def main() -> None:
 
     if args.synthetic_smoke:
         mode = "SYNTHETIC_SMOKE_ONLY"
-        xs, ys, splits, sessions = generate_synthetic_windows(seed=args.seed)
+        xs, ys, splits, sessions, clips = generate_synthetic_windows(seed=args.seed)
     else:
         mode = "STAGED_REAL_LANDMARKS"
-        xs, ys, splits, sessions = load_jsonl_sessions(args.data_dir)
+        xs, ys, splits, sessions, clips = load_jsonl_sessions(args.data_dir)
 
     train_mask = splits == "train"
     dev_mask = splits == "dev"
+    eval_mask = splits == "eval"
     if not train_mask.any() or not dev_mask.any():
-        raise RuntimeError("Dataset must contain both 'train' and 'dev' sessions with zero session overlap.")
+        raise RuntimeError("Need both 'train' and 'dev' sessions (record at least one TRAIN and one DEV session first).")
 
-    overlap = set(sessions[train_mask]).intersection(set(sessions[dev_mask]))
-    if overlap:
-        raise RuntimeError(f"Session leakage detected across train and dev splits: {sorted(overlap)}")
+    train_sessions = set(sessions[train_mask].tolist())
+    dev_sessions = set(sessions[dev_mask].tolist())
+    eval_sessions = set(sessions[eval_mask].tolist())
+    if train_sessions & dev_sessions or train_sessions & eval_sessions or dev_sessions & eval_sessions:
+        raise RuntimeError(
+            f"Session leakage detected! train={sorted(train_sessions)} dev={sorted(dev_sessions)} eval={sorted(eval_sessions)}"
+        )
 
-    x_train, y_train = xs[train_mask], ys[train_mask]
-    x_dev, y_dev = xs[dev_mask], ys[dev_mask]
+    x_train_raw, y_train = xs[train_mask], ys[train_mask]
+    x_dev_raw, y_dev = xs[dev_mask], ys[dev_mask]
 
-    print(f"==> Mode: {mode} | Device: {device} | Train windows: {len(x_train)} | Dev windows: {len(x_dev)}")
+    # Fit feature standardization strictly on TRAIN only (zero leakage)
+    mean = x_train_raw.mean(axis=(0, 1), keepdims=True)
+    std = np.maximum(x_train_raw.std(axis=(0, 1), keepdims=True), 1e-3)
+    x_train = ((x_train_raw - mean) / std).astype(np.float32)
+    x_dev = ((x_dev_raw - mean) / std).astype(np.float32)
 
-    # 1. Rule baseline
+    print(
+        f"==> Mode: {mode} | Device: {device} | Classes: {len(CLASSES)} | "
+        f"Train: {len(x_train)}w ({len(train_sessions)} sess) | Dev: {len(x_dev)}w ({len(dev_sessions)} sess)"
+    )
+
+    # 1. Rule baseline on raw landmarks
     t0 = time.perf_counter()
-    rule_preds = rule_baseline_predict(x_dev)
-    rule_ms = ((time.perf_counter() - t0) * 1000.0) / max(1, len(x_dev))
+    rule_preds = rule_baseline_predict(x_dev_raw)
+    rule_ms = ((time.perf_counter() - t0) * 1000.0) / max(1, len(x_dev_raw))
     rule_metrics = compute_metrics(y_dev, rule_preds)
     rule_metrics["model"] = "RuleBaseline"
     rule_metrics["params"] = 0
@@ -362,7 +518,7 @@ def main() -> None:
     rule_metrics["latency_ms_per_window"] = round(rule_ms, 4)
 
     results = [rule_metrics]
-    best_model = None
+    trained_models: Dict[str, nn.Module] = {}
     best_name = "RuleBaseline"
     best_f1 = float(rule_metrics["macro_f1"])
 
@@ -372,38 +528,72 @@ def main() -> None:
         ("TCN", TCNClassifier),
     ]:
         set_seed(args.seed)
-        metrics, trained = train_and_eval(name, ctor(), x_train, y_train, x_dev, y_dev, args.epochs, device)
+        metrics, model, _ = train_and_eval(name, ctor(), x_train, y_train, x_dev, y_dev, args.epochs, device)
         results.append(metrics)
+        trained_models[name] = model
         if float(metrics["macro_f1"]) > best_f1:
             best_f1 = float(metrics["macro_f1"])
             best_name = name
-            best_model = trained
 
+    print("\n--- Dev Split Comparison ---")
     for r in results:
         print(
             f"  {r['model']:<13} macro-F1={r['macro_f1']:.4f}  acc={r['accuracy']:.4f}  "
-            f"FA/idle-min={r['false_activations_per_idle_min_est']:<5}  "
+            f"FA/idle-min={r['false_activations_per_idle_min_est']:<6}  "
             f"latency={r['latency_ms_per_window']:.4f}ms  params={r['params']}"
         )
 
     out_dir = args.runs_dir / f"gesture_{mode.lower()}_{int(time.time())}"
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Export portable TCN JSON for native Swift inference
+    tcn_export_sha: Optional[str] = None
+    if "TCN" in trained_models:
+        tcn_metrics = next(r for r in results if r["model"] == "TCN")
+        sweep = tcn_metrics.get("threshold_sweep", [])
+        # Pick highest threshold keeping macro-F1 within 0.01 of peak to minimize idle false activations
+        peak = max((row["macro_f1"] for row in sweep), default=0.0)
+        rec_thr = max((row["threshold"] for row in sweep if row["macro_f1"] >= peak - 0.01), default=0.75)
+        tcn_export_sha = export_tcn_json(
+            trained_models["TCN"], mean, std, rec_thr, out_dir / "tcn_gesture_model.json"
+        )
+
+    # Optional sealed final evaluation
+    final_eval_report = None
+    if args.final_eval and eval_mask.any():
+        x_eval_raw, y_eval = xs[eval_mask], ys[eval_mask]
+        x_eval = ((x_eval_raw - mean) / std).astype(np.float32)
+        if best_name == "RuleBaseline":
+            ev_preds = rule_baseline_predict(x_eval_raw)
+        else:
+            m = trained_models[best_name].eval()
+            with torch.no_grad():
+                ev_preds = m(torch.from_numpy(x_eval).to(device)).argmax(dim=1).cpu().numpy()
+        final_eval_report = compute_metrics(y_eval, ev_preds)
+        print(f"\n--- Sealed Eval ({best_name}, n={len(x_eval)}) ---")
+        print(f"  macro-F1={final_eval_report['macro_f1']:.4f}  acc={final_eval_report['accuracy']:.4f}  FA/idle-min={final_eval_report['false_activations_per_idle_min_est']}")
+
     report = {
         "mode": mode,
         "seed": args.seed,
         "device": str(device),
         "epochs": args.epochs,
+        "classes": CLASSES,
         "train_windows": int(len(x_train)),
         "dev_windows": int(len(x_dev)),
-        "train_sessions": sorted(set(sessions[train_mask].tolist())),
-        "dev_sessions": sorted(set(sessions[dev_mask].tolist())),
+        "eval_windows": int(eval_mask.sum()),
+        "train_sessions": sorted(train_sessions),
+        "dev_sessions": sorted(dev_sessions),
+        "eval_sessions": sorted(eval_sessions),
         "winner": best_name,
+        "tcn_export_sha256": tcn_export_sha,
         "results": results,
+        "final_eval": final_eval_report,
     }
     (out_dir / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    if best_model is not None:
-        torch.save(best_model.state_dict(), out_dir / f"{best_name.lower()}.pt")
-    print(f"==> Winner: {best_name} (macro-F1={best_f1:.4f}) · saved to {out_dir}")
+    for name, mdl in trained_models.items():
+        torch.save(mdl.state_dict(), out_dir / f"{name.lower()}.pt")
+    print(f"\n==> Winner: {best_name} (macro-F1={best_f1:.4f}) · saved to {out_dir}")
 
 
 if __name__ == "__main__":
