@@ -1097,12 +1097,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         workspace.startAssistant = { [weak self] in self?.startAssistant() }
-        workspace.submit = { [weak self] app in
-            guard let self, let real = self.driver as? RealSession,
-                  self.store.snapshot.request == nil, !self.store.snapshot.paused else { return false }
-            real.submitRequest("Open " + app.rawValue, previewOnly: !self.workspace.live)
-            return true
-        }
         if !demo && !focusTest && !autopilot && requestText == nil {
             installMenuBar()
             workspace.show()
@@ -1584,7 +1578,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateMenuState(snapshot: SessionSnapshot) {
-        if workspace.live != snapshot.liveMode { workspace.live = snapshot.liveMode }
         guard let menu = statusItem?.menu else { return }
         if let mute = menu.item(withTitle: "Mute microphone")
             ?? menu.items.first(where: { $0.title.hasPrefix("Mute") || $0.title.hasPrefix("Unmute") }) {

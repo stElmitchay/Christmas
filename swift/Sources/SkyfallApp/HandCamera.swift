@@ -9,14 +9,24 @@ struct HandFrame: Sendable {
     let points: [Joint: CGPoint]
     let timestamp: Double
     var tip: CGPoint? { points[.indexTip] }
-    var pinchRatio: CGFloat? {
-        guard let tip, let thumb = points[.thumbTip], let wrist = points[.wrist],
-              let knuckle = points[.middleMCP] else { return nil }
-        func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
-            hypot((a.x - b.x) * CGFloat(image.width), (a.y - b.y) * CGFloat(image.height))
-        }
-        let palm = distance(wrist, knuckle)
-        return palm > 28 ? distance(thumb, tip) / palm : nil
+    var palmScale: CGFloat? {
+        guard let wrist = points[.wrist], let knuckle = points[.middleMCP] else { return nil }
+        let length = distance(wrist, knuckle)
+        return length > 28 ? length : nil
+    }
+
+    private func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        hypot((a.x - b.x) * CGFloat(image.width), (a.y - b.y) * CGFloat(image.height))
+    }
+
+    func pinchRatio(recentPalm: CGFloat?) -> CGFloat? {
+        guard let tip, let thumb = points[.thumbTip] else { return nil }
+        let gap = distance(thumb, tip)
+        if let scale = palmScale ?? recentPalm { return gap / scale }
+        // The wrist can leave the image before the finger joints on low targets.
+        guard let base = points[.indexMCP], let middle = points[.indexPIP] else { return nil }
+        let segment = distance(base, middle)
+        return segment >= 14 ? gap / (segment * 2.3) : nil
     }
 }
 

@@ -8,14 +8,16 @@ enum WorkspaceApp: String, CaseIterable {
     var anchor: CGPoint {
         switch self {
         case .calculator: CGPoint(x: 0.16, y: 0.28)
-        case .clock: CGPoint(x: 0.16, y: 0.72)
+        case .clock: CGPoint(x: 0.16, y: 0.62)
         case .dictionary: CGPoint(x: 0.84, y: 0.28)
-        case .chess: CGPoint(x: 0.84, y: 0.72)
+        case .chess: CGPoint(x: 0.84, y: 0.62)
         }
     }
 
+    var url: URL { URL(fileURLWithPath: "/System/Applications/\(rawValue).app") }
+
     var icon: NSImage {
-        NSWorkspace.shared.icon(forFile: "/System/Applications/\(rawValue).app")
+        NSWorkspace.shared.icon(forFile: url.path)
     }
 }
 
@@ -27,9 +29,13 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var selected: WorkspaceApp?
     @Published private(set) var hover: WorkspaceApp?
     @Published var assistantStarted = false
-    @Published var live = false
+    @Published var pinchToOpen = false {
+        didSet { pinch = PinchSelector() }
+    }
+    @Published private(set) var opening = false
+    @Published private(set) var result: String?
+    private var palm: (scale: CGFloat, time: Double)?
     var startAssistant: () -> Void = {}
-    var submit: (WorkspaceApp) -> Bool = { _ in false }
     private let camera = HandCamera()
     private var window: NSWindow?
     private var generation = 0
@@ -56,6 +62,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) {
         pinch = PinchSelector()
+        palm = nil
         hover = nil
     }
 
@@ -70,6 +77,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         frame = nil
         pinch = PinchSelector()
         selected = nil
+        result = nil
+        palm = nil
+        pinchToOpen = false
         hover = nil
         status = "Camera off"
     }
@@ -111,9 +121,26 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    func select(_ app: WorkspaceApp) {
+    func select(_ app: WorkspaceApp, open: Bool) {
+        guard !opening, window?.isKeyWindow == true else { return }
         selected = app
         pinch = PinchSelector()
+        result = nil
+        guard open else { return }
+        opening = true
+        result = "Opening " + app.rawValue + "…"
+        let id = generation
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.openApplication(at: app.url, configuration: configuration) { [weak self] launched, error in
+            let success = error == nil && launched?.bundleURL?.standardizedFileURL.path == app.url.path
+            Task { @MainActor in
+                guard let self else { return }
+                self.opening = false
+                guard self.generation == id else { return }
+                self.result = success ? "Opened " + app.rawValue : "Could not open " + app.rawValue
+            }
+        }
     }
 
     private func update(_ sample: HandFrame) {
@@ -127,9 +154,11 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             guard let tip = sample.tip else { return false }
             return abs(tip.x - app.anchor.x) < 0.115 && abs(tip.y - app.anchor.y) < 0.145
         }
-        let ratio = sample.pinchRatio
+        if let scale = sample.palmScale { palm = (scale, sample.timestamp) }
+        if let palm, sample.timestamp - palm.time > 0.8 { self.palm = nil }
+        let ratio = sample.pinchRatio(recentPalm: palm?.scale)
         if let app = pinch.update(time: sample.timestamp, tip: sample.tip, ratio: ratio, target: target) {
-            select(app)
+            select(app, open: pinchToOpen)
             status = "Selected " + app.rawValue
             return
         }
@@ -137,7 +166,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         if let app = pinch.locked {
             status = "Pinching " + app.rawValue
         } else if ratio == nil {
-            status = "Show thumb, index and palm"
+            status = "Show thumb and index finger"
         } else if !pinch.ready {
             status = "Open fingers to rearm"
         } else if let target {
@@ -147,18 +176,13 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    func sendSelection() {
-        guard let selected, window?.isKeyWindow == true else { return }
-        if submit(selected) { self.selected = nil }
-    }
 }
 
 private struct WorkspaceView: View {
     @ObservedObject var workspace: SpatialWorkspace
     private var hint: String {
-        guard workspace.selected != nil else { return "Hold until the checkmark appears, then release." }
-        guard workspace.assistantStarted else { return "Start the assistant to preview or open the app." }
-        return workspace.live ? "Confirm with Request open." : "Preview only. Enable Live mode to open apps."
+        if workspace.pinchToOpen { return "Pinch a card to launch. Return here for the next app." }
+        return "Pinch selects. Click a card to open it."
     }
 
     private let mint = Color(red: 0.42, green: 0.95, blue: 0.79)
@@ -192,7 +216,7 @@ private struct WorkspaceView: View {
                     ForEach(WorkspaceApp.allCases, id: \.self) { app in
                         let selected = workspace.selected == app
                         let hover = workspace.hover == app
-                        Button { workspace.select(app) } label: {
+                        Button { workspace.select(app, open: true) } label: {
                             VStack {
                                 Image(nsImage: app.icon).resizable().frame(width: 52, height: 52)
                                 Text(app.rawValue).font(.headline)
@@ -224,14 +248,14 @@ private struct WorkspaceView: View {
             .clipShape(RoundedRectangle(cornerRadius: 25))
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(workspace.selected.map { $0.rawValue + " selected" } ?? "Point at a card and pinch").font(.headline)
+                    Text(workspace.result ?? workspace.selected.map { $0.rawValue + " selected" } ?? "Point at a card and pinch").font(.headline)
                     Text(hint).foregroundStyle(.secondary).font(.callout)
                 }
                 Spacer()
-                if workspace.assistantStarted {
-                    Button(workspace.live ? "Request open" : "Preview request") { workspace.sendSelection() }
-                        .disabled(workspace.selected == nil)
-                } else {
+                Toggle("Pinch to open", isOn: $workspace.pinchToOpen)
+                    .toggleStyle(.switch)
+                    .help("Launch only the four system apps shown here. Independent of assistant Live mode.")
+                if !workspace.assistantStarted {
                     Button("Start assistant") { workspace.startAssistant() }
                 }
             }
