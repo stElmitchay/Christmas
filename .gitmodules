@@ -1,3 +1,0 @@
-[submodule "vendor/skyfall"]
-	path = vendor/skyfall
-	url = https://github.com/PycKamil/skyfall.git

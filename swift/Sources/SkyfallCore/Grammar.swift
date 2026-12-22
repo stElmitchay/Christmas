@@ -1,0 +1,347 @@
+import Foundation
+
+// ---------------------------------------------------------------------------
+// Grammar: the instant-layer request parser
+//
+// Recognizes the fixed action phrases before any model call: scroll, zoom,
+// tabs, back/forward, reload, find, undo/redo, press, type, open, and the
+// session-control words. Compound requests ("scroll down and reload") split
+// into complete commands; open-lists ("open calculator and add 2 and 2")
+// resolve app names left to right and keep the remainder.
+// ---------------------------------------------------------------------------
+
+/// A recognized instant command.
+public enum Command: Sendable, Equatable {
+    case scroll(Direction, amount: Int)
+    case zoomIn
+    case zoomOut
+    case actualSize
+    case nextTab
+    case prevTab
+    case newTab
+    case closeTab
+    case back
+    case forward
+    case reload
+    case find(text: String)
+    case undo
+    case redo
+    case copy
+    case paste
+    case cut
+    case selectAll
+    case save
+    case print
+    case press(KeyCombo)
+    case type(text: String)
+    /// Quit, exit, or close with an optional app name ("quit calculator").
+    case quitApp(name: String)
+    /// Close the front window ("close window").
+    case closeWindow
+    /// App names to resolve, left to right ("open calculator and mail").
+    case open(names: [String])
+    /// A validated http(s) URL, optionally in a named browser.
+    case openURL(url: String, browser: String?)
+    /// Point at a control without clicking it.
+    case point(target: String)
+    /// Underline a passage of page text without clicking.
+    case highlight(text: String)
+    /// Repeat the last scroll ("more", "again").
+    case repeatLast
+    /// A session-control word: stop, cancel, wait.
+    case sessionControl(verb: String)
+}
+
+/// What `parseRequest` recognized for the whole request.
+public enum InstantParse: Sendable, Equatable {
+    /// One command.
+    case single(Command)
+    /// Several complete commands ("scroll down and reload").
+    case compound([Command])
+    /// An open-list with possible remainder; the cascade resolves names.
+    case openList(names: [String])
+}
+
+/// The keymap command name and decline verb for a grammar command.
+public func keymapCommand(_ command: Command) -> (name: String, verb: String)? {
+    switch command {
+    case .zoomIn: return ("zoom_in", "zoom in")
+    case .zoomOut: return ("zoom_out", "zoom out")
+    case .actualSize: return ("actual_size", "show actual size")
+    case .nextTab: return ("next_tab", "switch to the next tab")
+    case .prevTab: return ("prev_tab", "switch to the previous tab")
+    case .newTab: return ("new_tab", "open a new tab")
+    case .closeTab: return ("close_tab", "close the tab")
+    case .back: return ("back", "go back")
+    case .forward: return ("forward", "go forward")
+    case .reload: return ("reload", "reload")
+    case .find: return ("find", "find")
+    case .undo: return ("undo", "undo")
+    case .redo: return ("redo", "redo")
+    case .copy: return ("copy", "copy")
+    case .paste: return ("paste", "paste")
+    case .cut: return ("cut", "cut")
+    case .selectAll: return ("select_all", "select all")
+    case .save: return ("save", "save")
+    case .print: return ("print", "print")
+    default: return nil
+    }
+}
+
+/// Parse a request into instant commands. `nil` when nothing matches.
+public func parseRequest(_ text: String) -> InstantParse? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let lowered = normalizeGrammarText(trimmed)
+    if let url = parseOpenURL(trimmed) {
+        return .single(.openURL(url: url.url, browser: url.browser))
+    }
+    if let command = parseSingle(lowered, original: trimmed) {
+        // An open request keeps its name list: the cascade resolves the names
+        // left to right and the first unresolved name becomes the remainder.
+        if case .open(let names) = command { return .openList(names: names) }
+        return .single(command)
+    }
+    // Compound: every part must parse as a complete command.
+    // Separators: " then ", " and ", and ". " (sentence boundary).
+    // ". " is safe because URLs don't contain spaces — "amazon.com" has a
+    // period but no space after it, so it won't be split.
+    for separator in [" then ", " and ", ". "] {
+        guard lowered.contains(separator) else { continue }
+        let parts = splitCompound(trimmed, lowered: lowered, separator: separator)
+        guard parts.count >= 2 else { continue }
+        var commands: [Command] = []
+        var ok = true
+        for (partLowered, partOriginal) in parts {
+            // Each part can be a URL open request ("open amazon.com").
+            if let url = parseOpenURL(partOriginal) {
+                commands.append(.openURL(url: url.url, browser: url.browser))
+                continue
+            }
+            guard let command = parseSingle(partLowered, original: partOriginal) else {
+                ok = false
+                break
+            }
+            commands.append(command)
+        }
+        if ok { return .compound(commands) }
+    }
+    return nil
+}
+
+private func normalizeGrammarText(_ text: String) -> String {
+    var result = text.lowercased().trimmingCharacters(in: .whitespaces)
+    while result.hasSuffix(".") { result = String(result.dropLast()).trimmingCharacters(in: .whitespaces) }
+    return result
+}
+
+/// Split on a separator found in `lowered`, keeping parallel character
+/// offsets into `original` (the two differ only by trimming/case, and each
+/// part is trimmed again before parsing).
+private func splitCompound(_ text: String, lowered: String, separator: String) -> [(String, String)] {
+    var parts: [(String, String)] = []
+    var searchStart = lowered.startIndex
+    var textStart = text.startIndex
+    while let range = lowered[searchStart...].range(of: separator) {
+        let headLen = lowered.distance(from: searchStart, to: range.lowerBound)
+        let headOriginal = String(text[textStart..<(text.index(textStart, offsetBy: headLen, limitedBy: text.endIndex) ?? text.endIndex)])
+        parts.append((String(lowered[searchStart..<range.lowerBound]), headOriginal))
+        let consumed = lowered.distance(from: lowered.startIndex, to: range.upperBound)
+        searchStart = range.upperBound
+        textStart = text.index(textStart, offsetBy: consumed - headLen, limitedBy: text.endIndex) ?? text.endIndex
+    }
+    parts.append((String(lowered[searchStart...]), String(text[textStart...])))
+    return parts
+}
+
+private func parseSingle(_ lowered: String, original: String) -> Command? {
+    // Session control.
+    switch lowered {
+    case "stop", "stop it", "stop that", "cancel", "cancel that", "cancel it",
+         "wait", "never mind", "nevermind", "forget it":
+        return .sessionControl(verb: String(lowered.split(separator: " ").first ?? "stop"))
+    default:
+        break
+    }
+
+    // Repeat the last scroll.
+    switch lowered {
+    case "more", "again", "keep going", "one more", "even more",
+         "a bit more", "a little more", "a little bit more":
+        return .repeatLast
+    default:
+        break
+    }
+
+    // Scroll.
+    if lowered == "scroll" || lowered.hasPrefix("scroll ") || lowered.hasPrefix("keep scrolling") {
+        var rest = lowered
+        if rest.hasPrefix("keep scrolling") {
+            rest = String(rest.dropFirst("keep scrolling".count)).trimmingCharacters(in: .whitespaces)
+        } else if rest.hasPrefix("scroll") {
+            rest = String(rest.dropFirst("scroll".count)).trimmingCharacters(in: .whitespaces)
+        }
+        var direction: Direction? = nil
+        var amount = 1
+        var remainder = rest
+        if remainder.hasPrefix("down") { direction = .down; remainder = String(remainder.dropFirst(4)) }
+        else if remainder.hasPrefix("up") { direction = .up; remainder = String(remainder.dropFirst(2)) }
+        remainder = remainder.trimmingCharacters(in: .whitespaces)
+        if remainder.hasPrefix("by") {
+            let count = String(remainder.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            if let parsed = Int(count) { amount = parsed }
+            remainder = ""
+        } else if ["a bit", "a little", "a little bit", "slightly"].contains(remainder) {
+            amount = 1
+            remainder = ""
+        } else if ["a lot", "way down", "way up", "far"].contains(remainder)
+            || remainder.hasPrefix("a lot") {
+            amount = 5
+            remainder = ""
+        } else if remainder == "more" || remainder == "again" {
+            remainder = ""
+        }
+        if remainder.isEmpty {
+            return .scroll(direction ?? .down, amount: amount)
+        }
+    }
+
+    // Zoom.
+    switch lowered {
+    case "zoom in", "zoom in a bit", "bigger", "make it bigger": return .zoomIn
+    case "zoom out", "smaller", "make it smaller": return .zoomOut
+    case "actual size", "zoom to actual size", "zoom back to actual size", "real size", "100%": return .actualSize
+    default: break
+    }
+
+    // Tabs.
+    switch lowered {
+    case "next tab", "go to next tab", "switch to next tab", "next tab please": return .nextTab
+    case "previous tab", "prev tab", "last tab", "prior tab", "go to previous tab", "switch to previous tab": return .prevTab
+    case "new tab", "open a new tab", "open new tab", "open a tab": return .newTab
+    case "close tab", "close this tab", "close the tab", "close this page",
+         "close the page", "delete this page", "delete the page": return .closeTab
+    default: break
+    }
+
+    // Close window / quit / exit / close <app>.
+    switch lowered {
+    case "close window", "close the window":
+        return .closeWindow
+    case "quit", "exit":
+        return .quitApp(name: "")
+    default:
+        break
+    }
+    for prefix in ["quit ", "exit ", "close "] {
+        if lowered.hasPrefix(prefix) {
+            let rest = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            guard !rest.isEmpty else { break }
+            return .quitApp(name: rest)
+        }
+    }
+
+    // Back / forward / reload.
+    switch lowered {
+    case "back", "go back", "go back a page", "back a page", "previous page": return .back
+    case "forward", "go forward", "go forward a page", "forward a page", "next page": return .forward
+    case "reload", "refresh", "reload this page", "refresh this page", "reload the page",
+         "refresh the page", "reload page", "refresh page": return .reload
+    default: break
+    }
+
+    // Undo / redo / clipboard / save.
+    switch lowered {
+    case "undo", "undo that", "undo it": return .undo
+    case "redo", "redo that", "redo it": return .redo
+    case "copy", "copy that", "copy this", "copy the selection": return .copy
+    case "paste", "paste that", "paste it", "paste here": return .paste
+    case "cut", "cut that", "cut this", "cut the selection": return .cut
+    case "select all", "select everything": return .selectAll
+    case "save", "save this", "save it", "save the file": return .save
+    case "print", "print this", "print it", "print the page": return .print
+    default: break
+    }
+
+    // Point / highlight, without clicking.
+    for prefix in ["circle ", "point at ", "point to ", "show me where ", "where is "] {
+        if lowered.hasPrefix(prefix) {
+            let rest = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty { return .point(target: rest) }
+        }
+    }
+    for prefix in ["highlight ", "underline "] {
+        if lowered.hasPrefix(prefix) {
+            let rest = String(original.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty { return .highlight(text: rest) }
+        }
+    }
+    if lowered.hasPrefix("how do i ") || lowered.hasPrefix("how do you ") {
+        return .point(target: lowered)
+    }
+
+    // Find.
+    if lowered == "find" { return .find(text: "") }
+    if lowered.hasPrefix("find ") {
+        var rest = String(lowered.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+        if rest.hasSuffix(" on this page") {
+            rest = String(rest.dropLast(" on this page".count))
+        }
+        rest = rest.trimmingCharacters(in: .whitespaces)
+        if !rest.isEmpty { return .find(text: rest) }
+    }
+
+    // Press.
+    for prefix in ["press ", "hit ", "push "] {
+        if lowered.hasPrefix(prefix) {
+            let key = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if let combo = KeyCombo(machine: key) { return .press(combo) }
+        }
+    }
+
+    // Type: the text after "type " keeps its original case. A field mention
+    // ("type in the address bar") carries no payload: fall through to the
+    // router, which focuses the field instead of inventing text.
+    for prefix in ["type ", "type in "] {
+        if lowered.hasPrefix(prefix) {
+            let offset = original.index(original.startIndex, offsetBy: prefix.count)
+            let rest = String(original[offset...]).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty, !isFieldMention(rest) { return .type(text: rest) }
+        }
+    }
+
+    // Open / launch / switch to / go to / start / show <apps>.
+    for prefix in ["open ", "launch ", "switch to ", "go to ", "start ", "show "] {
+        if lowered.hasPrefix(prefix) {
+            let rest = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            guard !rest.isEmpty else { break }
+            // "show me the X" / "show the X" ask to display something on
+            // screen, not to open an app; "show me a map" still opens Maps.
+            if prefix == "show ", rest.hasPrefix("me the ") || rest.hasPrefix("the ") { break }
+            if rest == "a new tab" || rest == "new tab" { return .newTab }
+            let names = openNameTokens(rest)
+            if names.count >= 1 { return .open(names: names) }
+            break
+        }
+    }
+    return nil
+}
+
+/// Split an open-list into name tokens on " and " / "," boundaries:
+/// "safari and mail" -> ["safari", "mail"], "calculator, notes" likewise.
+/// Public for the router's open route.
+public func openNameTokens(_ rest: String) -> [String] {
+    var result: [String] = []
+    var current = ""
+    for token in rest.split(separator: " ") {
+        let word = String(token).lowercased()
+        if word == "and" || word == "," {
+            if !current.isEmpty { result.append(current) }
+            current = ""
+        } else {
+            current = current.isEmpty ? word : current + " " + word
+        }
+    }
+    if !current.isEmpty { result.append(current) }
+    return result
+}

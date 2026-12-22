@@ -1,0 +1,150 @@
+import AppKit
+import ApplicationServices
+import Foundation
+import SkyfallCore
+
+// ---------------------------------------------------------------------------
+// AX actions: press and insert through Accessibility before posting CGEvents
+//
+// A button or link that exposes AXPress can be activated without moving the
+// pointer. Text fields can take AXSelectedText. CGEvents remain the fallback.
+// ---------------------------------------------------------------------------
+
+public enum AXActions {
+    public static let messagingTimeout: Float = axMessagingTimeout
+
+    /// Press a walked element. The element itself is addressed, so the cost
+    /// does not depend on the size of the app.
+    public static func press(_ element: Element, pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        guard let ref = element.ref else {
+            return press(
+                at: CGPoint(x: element.center.x, y: element.center.y), pid: pid, label: element.label
+            )
+        }
+        return press(ref.element)
+    }
+
+    /// Press the element under `point` whose label matches, when it supports
+    /// AXPress (a vision target has no walked element).
+    public static func press(at point: CGPoint, pid: pid_t, label: String?) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        guard let hit = element(at: point, pid: pid, label: label) else { return false }
+        return press(hit)
+    }
+
+    private static func press(_ element: AXUIElement) -> Bool {
+        AXUIElementSetMessagingTimeout(element, messagingTimeout)
+        var actions: CFArray?
+        guard AXUIElementCopyActionNames(element, &actions) == .success,
+            let names = actions as? [String], names.contains(kAXPressAction as String)
+        else { return false }
+        switch AXUIElementPerformAction(element, kAXPressAction as CFString) {
+        case .success:
+            return true
+        case .cannotComplete:
+            // The press was delivered but the app did not answer in time -
+            // typically a button that opens a modal dialog. Clicking as well
+            // would press it twice.
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Focus `field` and insert `text` through AXSelectedText. Password fields
+    /// accept the insert and never read the value back.
+    public static func insert(_ text: String, into field: Element, pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let found = field.ref?.element ?? element(
+            at: CGPoint(x: field.center.x, y: field.center.y), pid: pid, label: field.label
+        )
+        guard let hit = found else { return false }
+        AXUIElementSetMessagingTimeout(hit, messagingTimeout)
+        let role = string(hit, kAXRoleAttribute as String) ?? ""
+        let subrole = string(hit, kAXSubroleAttribute as String)
+        _ = AXUIElementSetAttributeValue(hit, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        let secure = isSecureField(role: role, subrole: subrole)
+        let inserted = AXUIElementSetAttributeValue(
+            hit, kAXSelectedTextAttribute as CFString, text as CFTypeRef
+        ) == .success
+        // A web page's field (Safari) reports success for both setters and
+        // keeps its old value. Trust a setter only when the field reads back
+        // with the text (or cannot be read back at all, e.g. a password);
+        // otherwise the caller clicks the field and types keystrokes.
+        if inserted, secure || landed(text, in: hit) { return true }
+        if secure { return false }
+        let set = AXUIElementSetAttributeValue(hit, kAXValueAttribute as CFString, text as CFTypeRef) == .success
+        return set && landed(text, in: hit)
+    }
+
+    /// True when the field's value contains `text`, or the value is not
+    /// readable as a string (nothing to check against). Polls briefly: some
+    /// apps apply the change on their next run-loop turn.
+    private static func landed(_ text: String, in field: AXUIElement) -> Bool {
+        for attempt in 0..<4 {
+            if attempt > 0 { usleep(40_000) }
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(field, kAXValueAttribute as CFString, &value) == .success,
+                let current = value as? String
+            else { return true }
+            if current.contains(text) { return true }
+        }
+        return false
+    }
+
+    /// Wait until `pid` has an on-screen window, or `limit` seconds pass.
+    public static func waitForWindow(pid: pid_t, limit: Double = 1.0, cancelled: () -> Bool = { false }) -> Bool {
+        let deadline = Date().addingTimeInterval(limit)
+        while Date() < deadline {
+            if cancelled() { return false }
+            if SkyfallCore.frontWindowFrame(pid: pid) != nil { return true }
+            unminimize(pid: pid)
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return SkyfallCore.frontWindowFrame(pid: pid) != nil
+    }
+
+    private static func unminimize(pid: pid_t) {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        var windows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) == .success,
+            let array = windows as? [AXUIElement]
+        else { return }
+        for window in array {
+            AXUIElementSetMessagingTimeout(window, messagingTimeout)
+            var minimized: CFTypeRef?
+            if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success,
+                let flag = minimized as? Bool, flag
+            {
+                AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            }
+        }
+    }
+
+    /// The app's element under `point`: one hit test, not a search. A named
+    /// element with another label is not the target.
+    private static func element(at point: CGPoint, pid: pid_t, label: String?) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+            let hit
+        else { return nil }
+        if let label, !label.isEmpty {
+            let hitLabel = string(hit, kAXTitleAttribute as String)
+                ?? string(hit, kAXDescriptionAttribute as String) ?? ""
+            if !hitLabel.isEmpty, hitLabel.caseInsensitiveCompare(label) != .orderedSame { return nil }
+        }
+        return hit
+    }
+
+    private static func string(_ element: AXUIElement, _ attribute: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+            let value, CFGetTypeID(value) == CFStringGetTypeID()
+        else { return nil }
+        return (value as! CFString) as String
+    }
+}

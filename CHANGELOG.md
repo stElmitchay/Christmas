@@ -1,0 +1,108 @@
+# Changelog
+
+## 0.2.1 — 2026-12-22
+
+- **Fix (voice):** the first word of a spoken request could be missing from the
+  transcript ("Go to Appearance" became "to Appearance"). The start of speech
+  no longer depends on the microphone's buffer size, and 200 ms of audio from
+  before it is kept.
+- **Fix:** a request made within a minute of another one was taken for a
+  follow-up even without an "it" or "that one". It clicked the first control
+  sharing a word with the request, skipped "Which one did you mean?", and
+  reported requests with two parts as done after the first.
+- **Fix:** on a page of cards with the button under each name, a request that
+  names one of them clicked the button of the card above.
+- **Fix (voice):** "open amazon.com" heard without the space opened
+  openamazon.com. A well-known site after the verb is now opened, and an
+  address that could be read either way is asked about.
+- **Questions:** of several controls with one name, saying the name next to
+  the one you mean ("the black one") now finishes the request. Before, it was
+  taken for a new request.
+- **Fix:** the No and Yes buttons under a question did nothing. They now do the
+  same as saying it, and only questions that yes or no can answer have them.
+  The question stays on the card for 30 seconds instead of 4.
+- **Benchmark:** `skyfall bench tasks --after-another` runs every task right
+  after another request.
+
+## 0.2.0 — 2026-12-22
+
+- **Whole tasks:** a request the router cannot place in one step ("create a
+  note that says …") goes to the step planner instead of ending in a question,
+  a request that implies an app goes on after opening it, and the second half
+  of "open X and …" is no longer skipped and reported as done.
+- **Typing:** text goes into the field the request names, several fields are
+  filled in turn, and a mail's recipient and subject are recognized. Without
+  such a field Skyfall asks instead of typing into the address bar.
+- **Same names:** of several controls with one name, the one in the row the
+  request mentions is used; otherwise Skyfall asks which one.
+- **Files:** new folders and renames work through the File menu.
+- **Switches:** Skyfall reads whether a switch is on and clicks only when it
+  has to. The switches of System Settings, which carry no label, are named by
+  the text beside them; before, they were not seen at all.
+- **Looking further:** what is not in view is looked for with "Load more" or
+  by scrolling the list, for up to six steps.
+- **Fix:** with System Settings open, "open the Trackpad settings" went to a
+  helper process of the current pane and was reported as done.
+- **Fix:** "Go to Appearance" no longer opens the App Store.
+- **Setup:** Relaunch opens Skyfall again instead of only quitting, Pause stops
+  the whole download and Resume picks it up, a finished file is no longer
+  thrown away, the progress bar follows the download, and the Prepare step can
+  be skipped.
+- **Benchmark:** `skyfall bench tasks` runs whole requests through the live
+  loop against simulated apps.
+
+## 0.1.1 — 2026-12-21
+
+- **Fix:** the model download failed on a Mac that never had Skyfall ("The
+  file “models” couldn't be opened"). The free-space check looked at a folder
+  that did not exist yet.
+
+## 0.1.0 — 2026-12-21
+
+First public release. Alpha software, built on nightly LiteRT-LM builds.
+
+- **Cascade:** instant layer (phrase grammar, per-app keymap, app index,
+  compound splitting) → eight-route model router → the route's turn, with two
+  safety checks (shuffled-tree consistency, target grounding) and vision
+  grounding for targets the AX tree does not contain. Preview is the default;
+  live mode is an explicit switch, and irreversible actions always ask first.
+- **Model backend:** in-process LiteRT-LM Core AI (Gemma 4 E2B, Apple Neural
+  Engine decode, GPU vision encoder) behind a dlopen'd C library, one
+  dedicated inference thread, persistent engine cache, Ctrl-C-safe shutdown.
+- **App:** menu-bar extra with non-activating status bar and answer card,
+  settings (threshold, microphone, global shortcuts), onboarding window that
+  downloads and verifies the model (`config/models.lock`), light and dark.
+- **Voice:** sherpa-onnx (Parakeet TDT 0.6B v3 int8, Silero VAD v5) behind a
+  VAD gate, benchmarked against Apple SpeechAnalyzer over 540 locally
+  synthesized fixtures (`bench/voice/`).
+- **Benchmarks:** `bench everyday` / `bench speed` over fixture trees,
+  `scripts/bench_compare.py` → `bench/results/RESULTS.md` against a
+  cloud-model desktop agent baseline; `scripts/eval_cascade.sh` 17-task
+  evaluation.
+- **Release chain:** `config/app.env` identity, pinned runtime dylibs with
+  SHA-256 locks, Developer ID signing, notarization, DMG
+  (docs/RELEASING.md).
+- **Model:** Skyfall now uses its own fine-tune of Gemma 4 E2B,
+  `KamilPyc/gemma-4-E2B-skyfall-coreai` (Apache-2.0), downloaded once
+  during onboarding (~3.2 GB).
+- **Live loop:** a planner that asks the model for the part of the request still open
+  replaces re-running the cascade on a history prompt. Finished, stopped and
+  no-effect outcomes are reported apart.
+- **Settling:** steps wait for notifications to pause and for pages to load.
+  Steps without a target no longer walk the tree.
+- **Actions:** presses and text inserts use the element that was walked, and
+  follow a target that moved when its match is unique.
+- **Latency:** instant commands no longer wait for the model to load;
+  speculative decisions are on in the app and re-checked against a changed
+  screen before use.
+- **Large screens:** better ranking of the 51 elements the model sees, and a
+  bounded search through the rest.
+- **Vision:** an explicit "click the …" the router declines still looks at the
+  screen, and a point found that way always needs a confirmation.
+- **Lists:** rows of standard Mac lists are read by their text, so they can be
+  clicked.
+- **Requests in steps:** "do this and then do that" decides the first part by
+  itself and plans the rest from the screen.
+- **Requirements:** an Apple silicon Mac on macOS 27 or later.
+- **Fixes:** the tree cache is kept per app and no longer loses a change that
+  arrives during a walk; `FfiModel` is safe for concurrent callers.

@@ -1,0 +1,1384 @@
+import AppKit
+import SwiftUI
+import SkyfallCore
+import SkyfallSession
+
+// ---------------------------------------------------------------------------
+// The overlay views (mock: GUI.png in the repo root)
+//
+// Every view reads a SessionSnapshot value, so the live app (folding events
+// into a snapshot) and the ImageRenderer snapshot harness (bench/gui/) drive
+// the exact same views. System materials, semantic colors and styles only:
+// green for completed steps, red for stop and errors, accent for the current
+// step, progress and the pointer preview.
+// ---------------------------------------------------------------------------
+
+// MARK: - App Icon
+
+/// The app icon's mark, live: its sound ribbons follow the mic input level
+/// (SkyfallMarkView). Replaces both the wordmark and the separate waveform
+/// next to the mic.
+struct AppIconView: View {
+    let liveMode: Bool
+    let level: Double
+    let muted: Bool
+    var working: Bool = false
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            SkyfallMarkView(activity: activity, rms: level)
+                .frame(width: 30, height: 30)
+
+            if liveMode {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 7, height: 7)
+                    .overlay { Circle().strokeBorder(.background, lineWidth: 1) }
+                    .offset(x: 2, y: -2)
+                    .accessibilityLabel("Live mode on")
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var activity: SkyfallMarkView.Activity {
+        if working { return .working }
+        return muted ? .muted : .listening
+    }
+
+    private var accessibilityLabel: String {
+        var label = "Skyfall"
+        if liveMode { label += ", Live mode on" }
+        if muted { label += ", microphone muted" }
+        return label
+    }
+}
+
+// MARK: - Bar
+
+/// The floating bottom bar. Collapses to the orb when idle.
+public struct SkyfallBarView: View {
+    public var snapshot: SessionSnapshot
+    /// Bring the target app/window forward (the ↗ arrow).
+    public var onReveal: () -> Void = {}
+    /// Resume a live plan paused by physical takeover (explicit action only).
+    public var onResume: () -> Void = {}
+    /// Undo the latest live action where the platform allows it.
+    public var onUndo: () -> Void = {}
+    /// Double-click on the wordmark or idle orb restores the default HUD spot.
+    public var onResetPosition: () -> Void = {}
+    /// Toggle microphone mute/unmute.
+    public var onToggleMic: () -> Void = {}
+
+    public init(
+        snapshot: SessionSnapshot,
+        onReveal: @escaping () -> Void = {}, onResume: @escaping () -> Void = {},
+        onUndo: @escaping () -> Void = {}, onResetPosition: @escaping () -> Void = {},
+        onToggleMic: @escaping () -> Void = {}
+    ) {
+        self.snapshot = snapshot
+        self.onReveal = onReveal
+        self.onResume = onResume
+        self.onUndo = onUndo
+        self.onResetPosition = onResetPosition
+        self.onToggleMic = onToggleMic
+    }
+
+    public var body: some View {
+        if snapshot.isActive() || snapshot.state == .listening || snapshot.liveMode {
+            bar
+        } else {
+            SkyfallOrbView(state: snapshot.state)
+                .onTapGesture(count: 2, perform: onResetPosition)
+                .help("Drag to move. Double-click to reset position.")
+        }
+    }
+
+    private var bar: some View {
+        HStack(spacing: 14) {
+            // Identity: app icon orb with mic level waveform inside.
+            AppIconView(
+                liveMode: snapshot.liveMode,
+                level: snapshot.inputLevel,
+                muted: !snapshot.micEnabled,
+                working: snapshot.state == .acting || snapshot.state == .stopping
+            )
+            .onTapGesture(count: 2, perform: onResetPosition)
+            .help("Drag to move. Double-click to reset position.")
+
+            Divider().frame(height: 30)
+
+            // Status line + thin progress bar (only during an active request).
+            VStack(alignment: .leading, spacing: 5) {
+                statusLine
+                let isDone = snapshot.response != nil || snapshot.statusText == "Done"
+                if !isDone, snapshot.progress != nil {
+                    ProgressBarView(progress: snapshot.progress)
+                        .frame(width: 240, height: 3)
+                }
+            }
+            .frame(minWidth: 250, alignment: .leading)
+
+            Spacer(minLength: 4)
+
+            TargetChipView(target: snapshot.target, onReveal: onReveal)
+
+            HStack(spacing: 6) {
+                Button(action: onToggleMic) {
+                    Image(systemName: snapshot.micEnabled ? "mic.fill" : "mic.slash.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(snapshot.micEnabled ? Color.accentColor : Color.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(snapshot.micEnabled ? "Mute microphone" : "Unmute microphone")
+                .accessibilityLabel(snapshot.micEnabled ? "Mute microphone" : "Unmute microphone")
+            }
+
+            if snapshot.paused {
+                Button(action: onResume) {
+                    Text("Resume")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.accentColor))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .help("Resume the paused live plan")
+                .accessibilityLabel("Resume live plan")
+            }
+
+            if let offer = snapshot.undoOffer {
+                Button(action: onUndo) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(offer.shortcut.map { "\(offer.label) \($0)" } ?? offer.label)
+                            .font(.callout)
+                    }
+                    .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .help(offer.label)
+                .accessibilityLabel(offer.label)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .panelSurface()
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var statusLine: some View {
+        HStack(spacing: 7) {
+            if snapshot.state == .acting || snapshot.state == .stopping {
+                SpinnerView()
+            }
+            Text(snapshot.statusText ?? DefaultStatus.text(for: snapshot.state))
+                .font(.callout)
+                .foregroundStyle(snapshot.statusIsError ? Color.red : .primary)
+                .lineLimit(1)
+        }
+        .accessibilityElement()
+        .accessibilityLabel(snapshot.statusText ?? DefaultStatus.text(for: snapshot.state))
+    }
+
+    static func timerString(_ elapsed: TimeInterval) -> String {
+        let seconds = Int(elapsed)
+        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+/// The working spinner: a blue arc with a gap (an indeterminate
+/// `ProgressView` has no static frame, so the arc is drawn).
+struct SpinnerView: View {
+    var body: some View {
+        Circle()
+            .trim(from: 0.0, to: 0.72)
+            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .frame(width: 14, height: 14)
+            .accessibilityHidden(true)
+    }
+}
+
+private enum DefaultStatus {
+    static func text(for state: SessionState) -> String {
+        switch state {
+        case .listening: "Listening…"
+        case .speaking: "Speaking…"
+        case .acting: "Working…"
+        case .stopping: "Stopping…"
+        case .micMuted: "Microphone off"
+        }
+    }
+}
+
+/// The idle orb: the bar collapsed to the sparkle.
+public struct SkyfallOrbView: View {
+    public var state: SessionState
+
+    public init(state: SessionState = .micMuted) {
+        self.state = state
+    }
+
+    public var body: some View {
+        // The app icon's mark, still: it is its own dark orb, so it needs
+        // no panel fill behind it.
+        SkyfallMarkView(activity: .idle)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
+        .accessibilityElement()
+        .accessibilityLabel("Skyfall")
+        .accessibilityValue(state == .listening ? "Listening" : "Idle")
+    }
+}
+
+private struct StopButtonView: View {
+    var onStop: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onStop) {
+            HStack(spacing: 4) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Stop")
+                    .font(.callout.weight(.medium))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.red.opacity(hovering ? 0.88 : 1.0))
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Stop the current request")
+        .accessibilityLabel("Stop request")
+        .accessibilityHint("Cancels the active request. Does not mute the microphone.")
+    }
+}
+
+// MARK: - Progress, waveform, target chip
+
+struct ProgressBarView: View {
+    var progress: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(width: geo.size.width * max(0, min(1, progress ?? 0)))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: progress ?? 0)
+        .accessibilityElement()
+        .accessibilityLabel("Progress")
+        .accessibilityValue(progress.map { "\(Int($0 * 100)) percent" } ?? "Indeterminate")
+    }
+}
+
+/// Target chip: window thumbnail (when ScreenCaptureKit delivered one), the
+/// app icon, the app name and the focused window's location, and the ↗ arrow
+/// that brings that app forward (the only focus change Skyfall makes).
+struct TargetChipView: View {
+    var target: TargetInfo?
+    var onReveal: () -> Void
+
+    var body: some View {
+        HStack(spacing: 9) {
+            if let thumbnail = target?.windowThumbnail {
+                Image(nsImage: thumbnail)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 46, height: 30)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+                    }
+                    .accessibilityHidden(true)
+            }
+            HStack(spacing: 7) {
+                if let icon = target?.icon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 22, height: 22)
+                        .accessibilityHidden(true)
+                }
+                Text(target?.location ?? target?.appName ?? "—")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+            }
+            Button(action: onReveal) {
+                Image(systemName: "arrow.up.forward")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Reveal \(target?.appName ?? "target")")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+        .accessibilityElement(children: .contain)
+    }
+}
+
+// MARK: - Card
+
+/// The request card: the quote, the step tracker, and the footer (undo, stop,
+/// local-model badge). Anchored above the bar with an arrow pointing at it.
+public struct SkyfallCardView: View {
+    public var snapshot: SessionSnapshot
+    public var confirm: () -> Void = {}
+    public var answer: (Bool) -> Void = { _ in }
+    public var cancel: () -> Void = {}
+    public var undo: () -> Void = {}
+    public var onStop: () -> Void = {}
+
+    public init(
+        snapshot: SessionSnapshot, confirm: @escaping () -> Void = {},
+        answer: @escaping (Bool) -> Void = { _ in },
+        cancel: @escaping () -> Void = {}, undo: @escaping () -> Void = {},
+        onStop: @escaping () -> Void = {}
+    ) {
+        self.snapshot = snapshot
+        self.confirm = confirm
+        self.answer = answer
+        self.cancel = cancel
+        self.undo = undo
+        self.onStop = onStop
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            // The request as a quote: the mic in a tinted tile, the text in
+            // quotation marks, semibold and larger than body (mock).
+            HStack(alignment: .center, spacing: 10) {
+                MicTileView()
+                Text("“\(snapshot.request?.text ?? "")”")
+                    .font(.title3.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Request")
+            .accessibilityValue(snapshot.request?.text ?? "")
+
+            // The proposed action's own body: the answer reply, the decline
+            // reason, the clarification question. Point-borne kinds (click,
+            // press, type, scroll, open) live on the pointer overlay.
+            ActionBodyView(action: snapshot.proposedAction, answer: answer)
+
+            if snapshot.confirming {
+                ConfirmStripView(
+                    action: snapshot.proposedAction, details: snapshot.confirmDetails,
+                    liveMode: snapshot.liveMode,
+                    confirm: confirm, cancel: cancel
+                )
+            }
+
+            StepTrackerView(steps: snapshot.steps)
+
+            Divider()
+
+            // Footer: undo (live actions where the platform allows it) +
+            // the local-model badge.
+            HStack {
+                Button(action: undo) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(snapshot.undoOffer.map { "\($0.label) (\($0.shortcut ?? "Undo"))" } ?? "Undo last action")
+                            .font(.callout)
+                    }
+                    .foregroundStyle(Color.accentColor)
+                }
+                // A custom style draws the label as-is: `.disabled(true)`
+                // still blocks clicks, keeps the help text and the AX state,
+                // but the accent does not dim (mock).
+                .buttonStyle(UndoLinkButtonStyle())
+                .disabled(snapshot.undoOffer == nil)
+                .help(snapshot.undoOffer.map { "\($0.label) in \($0.appName ?? "the app")" } ?? "Nothing to undo")
+                .accessibilityLabel("Undo last action")
+                .accessibilityValue(
+                    snapshot.undoOffer.map { "\($0.label)" } ?? "Disabled: nothing to undo"
+                )
+
+                // Action time: the request's elapsed time in the action
+                // view's footer, labeled so a finished action's frozen value
+                // reads as its duration. The card only shows while the
+                // request is on screen, so the timer leaves with the card.
+                if let elapsed = snapshot.elapsedSeconds() {
+                    HStack(spacing: 4) {
+                        Text("Action time")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(SkyfallBarView.timerString(elapsed))
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.primary)
+                    }
+                    .accessibilityLabel("Action time \(Int(elapsed)) seconds")
+                }
+
+                Spacer()
+
+                if snapshot.state == .acting || snapshot.state == .stopping || snapshot.paused {
+                    StopButtonView(onStop: onStop)
+                }
+
+                LocalModelBadgeView()
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 16)
+        .padding(.bottom, 12)
+        .frame(width: 600)
+        .panelSurface()
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
+        .overlay(alignment: .bottom) {
+            // The arrow pointing down at the bar.
+            CardArrow()
+                .offset(y: 5.5)
+        }
+    }
+}
+
+/// Draws a disabled button's label as-is (no dimming), for the undo link.
+private struct UndoLinkButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+    }
+}
+
+/// The mic in the card's request row: a small rounded square with a light
+/// accent-tinted background (mock).
+private struct MicTileView: View {
+    var body: some View {
+        Image(systemName: "mic.fill")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.accentColor)
+            .frame(width: 32, height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.14))
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+private struct CardArrow: View {
+    var body: some View {
+        CardArrowShape()
+            .frame(width: 14, height: 7)
+            .background(PanelFill().clipShape(CardArrowShape()))
+            .overlay {
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: 0))
+                    path.addLine(to: CGPoint(x: 7, y: 7))
+                    path.addLine(to: CGPoint(x: 14, y: 0))
+                }
+                .stroke(.separator, lineWidth: 0.5)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The proposed action's body inside the card: the answer reply, the decline
+/// reason, or the clarification question, with Yes/No when those answer it. Point-borne kinds show
+/// nothing here (the pointer overlay carries them).
+struct ActionBodyView: View {
+    var action: ProposedAction?
+    var answer: (Bool) -> Void
+
+    var body: some View {
+        switch action?.kind {
+        case .some(.answer):
+            ActionBodyRow(icon: "text.bubble", text: action?.text ?? "")
+        case .some(.decline):
+            ActionBodyRow(icon: "hand.raised", text: action?.text ?? "")
+        case .some(.ask) where !isYesNoQuestion(action?.question ?? ""):
+            ActionBodyRow(icon: "questionmark.circle", text: action?.question ?? "")
+        case .some(.ask):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(action?.question ?? "")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("No") { answer(false) }
+                    .buttonStyle(.plain)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Answer no")
+                Button { answer(true) } label: {
+                    Text("Yes")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.accentColor))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Answer yes")
+            }
+        default:
+            EmptyView()
+        }
+    }
+}
+
+/// One icon + text row of the action body.
+private struct ActionBodyRow: View {
+    var icon: String
+    var text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// The confirmation strip: an irreversible action waits for an explicit
+/// confirm (preview mode: confirming completes the request, nothing is
+/// injected).
+struct ConfirmStripView: View {
+    var action: ProposedAction?
+    var details: ConfirmationDetails?
+    var liveMode: Bool = false
+    var confirm: () -> Void
+    var cancel: () -> Void
+
+    private var confirmTitle: String {
+        if let details {
+            return "Confirm: \(details.summary)?"
+        }
+        let name = action?.label ?? action?.visionTarget ?? "the action"
+        switch action?.kind {
+        case .some(.key): return "Confirm press \(action?.keys ?? "")?"
+        case .some(.type): return "Confirm type \(action?.text ?? "")?"
+        case .some(.scroll): return "Confirm scroll \(action?.direction?.rawValue ?? "")?"
+        case .some(.open): return "Confirm open \(action?.app ?? name)?"
+        case .some(.openURL): return "Confirm open \(action?.label ?? name)?"
+        default: return "Confirm click on \(name)?"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(confirmTitle)
+                .font(.callout)
+            Spacer()
+            Button("Cancel", action: cancel)
+                .buttonStyle(.plain)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Cancel confirmation")
+            if liveMode {
+                HardwareConfirmControl(action: confirm)
+                    .frame(width: 78, height: 24)
+                    .accessibilityLabel("Confirm click")
+                    .accessibilityHint("Needs a physical click or key press")
+            } else {
+                Button(action: confirm) {
+                    Text("Confirm")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.accentColor))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Confirm click")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+    }
+}
+
+/// Live-mode confirm control: only a hardware mouse click activates it.
+/// AXPress and AppleScript return false and do nothing. (The bar panel never
+/// becomes key, so the control never receives key presses.)
+private struct HardwareConfirmControl: NSViewRepresentable {
+    var action: () -> Void
+
+    func makeNSView(context: Context) -> HardwareConfirmNSView {
+        let view = HardwareConfirmNSView()
+        view.onConfirm = action
+        return view
+    }
+
+    func updateNSView(_ nsView: HardwareConfirmNSView, context: Context) {
+        nsView.onConfirm = action
+    }
+}
+
+final class HardwareConfirmNSView: NSView {
+    var onConfirm: (() -> Void)?
+
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { true }
+
+    /// The bar panel never becomes key, so every click on it is a "first
+    /// mouse": without this AppKit swallows the click and the confirmation
+    /// can never be given (it timed out instead).
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("Confirm click")
+        setAccessibilityEnabled(true)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        NSColor.controlAccentColor.setFill()
+        path.fill()
+        let text = "Confirm" as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor.white,
+        ]
+        let size = text.size(withAttributes: attrs)
+        let origin = NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2)
+        text.draw(at: origin, withAttributes: attrs)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard Self.isHardware(event) else { return }
+        onConfirm?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard Self.isHardware(event) else { return }
+        if event.keyCode == 36 || event.keyCode == 49 || event.keyCode == 76 {
+            onConfirm?()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        false
+    }
+
+    static func isHardware(_ event: NSEvent) -> Bool {
+        guard let cg = event.cgEvent else { return false }
+        let tag = cg.getIntegerValueField(.eventSourceUserData)
+        let state = Int32(cg.getIntegerValueField(.eventSourceStateID))
+        return !LiveConfirmationGate.isSoftwareEvent(userData: tag, sourceStateID: state)
+    }
+}
+
+// MARK: - Step tracker
+
+/// Completed: green check. Current: accent ring, bold label, stage detail.
+/// Upcoming: grey ring. A line connects them, filled up to the current step.
+struct StepTrackerView: View {
+    var steps: [Step]
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+
+    var body: some View {
+        if steps.isEmpty {
+            EmptyView()
+        } else {
+            GeometryReader { geo in
+                let count = max(steps.count, 1)
+                let current = steps.firstIndex { $0.status == .current } ?? steps.count
+                ZStack(alignment: .topLeading) {
+                    // The connector: track + filled portion.
+                    ConnectorLine(
+                        width: geo.size.width,
+                        count: count,
+                        filledUpTo: current,
+                        differentiate: differentiate
+                    )
+                    HStack(spacing: 0) {
+                        ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                            StepColumnView(step: step, index: index, total: steps.count)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+            }
+            .frame(height: 42)
+            .accessibilityElement(children: .contain)
+        }
+    }
+}
+
+private struct ConnectorLine: View {
+    var width: CGFloat
+    var count: Int
+    var filledUpTo: Int
+    var differentiate: Bool
+
+    private static let circleDiameter: CGFloat = 20
+    private var y: CGFloat { Self.circleDiameter / 2 }
+
+    var body: some View {
+        // Column centres sit at (i + 0.5) * stepWidth; the track runs from
+        // the first to the last centre, filled green up to the current
+        // step's centre (the filled portion is min(filledUpTo, count - 1)
+        // segments wide).
+        let stepWidth = width / CGFloat(count)
+        let track = width - stepWidth
+        let filled = min(CGFloat(filledUpTo), CGFloat(count - 1)) * stepWidth
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(differentiate ? Color.secondary.opacity(0.6) : Color.secondary.opacity(0.3))
+                .frame(width: track, height: 3)
+            Capsule()
+                .fill(Color.green)
+                .frame(width: filled, height: 3)
+        }
+        // Both capsules start at x = 0; shift them onto the first column
+        // centre so the track runs centre-to-centre across the steps.
+        .frame(width: width, alignment: .leading)
+        .offset(x: stepWidth / 2, y: y - 1.5)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct StepColumnView: View {
+    var step: Step
+    var index: Int
+    var total: Int
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+
+    var body: some View {
+        VStack(spacing: 5) {
+            circle
+                .frame(width: 20, height: 20)
+            VStack(spacing: 1) {
+                Text(step.title)
+                    .font(.caption.weight(step.status == .current ? .semibold : .regular))
+                    .foregroundStyle(labelColor)
+                    .lineLimit(1)
+                if let detail = step.detail {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Step \(index + 1) of \(total), \(step.title), \(statusText)")
+        .accessibilityValue(step.detail ?? "")
+    }
+
+    @ViewBuilder
+    private var circle: some View {
+        switch step.status {
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 20))
+                // Palette: white check on a green disc, so the check survives
+                // antialiasing at 1x instead of washing into the green.
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color.white, Color(nsColor: .systemGreen))
+        case .current:
+            ZStack {
+                Circle().fill(.thinMaterial)
+                Circle().strokeBorder(Color.accentColor, lineWidth: 3)
+                if differentiate {
+                    Image(systemName: "circle.fill")
+                        .font(.system(size: 7))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+        case .upcoming:
+            Circle().strokeBorder(Color.secondary.opacity(0.55), lineWidth: 1.5)
+        }
+    }
+
+    private var labelColor: Color {
+        switch step.status {
+        case .completed: Color.completedStepLabel
+        case .current: .primary
+        case .upcoming: .secondary
+        }
+    }
+
+    private var statusText: String {
+        switch step.status {
+        case .completed: "completed"
+        case .current: "in progress"
+        case .upcoming: "upcoming"
+        }
+    }
+}
+
+// MARK: - Local model badge
+
+/// "Local model" badge: a popover with only true statements - the model file,
+/// the backend, and the no-network guarantee.
+struct LocalModelBadgeView: View {
+    @State private var showPopover = false
+
+    var body: some View {
+        Button(action: { showPopover.toggle() }) {
+            HStack(spacing: 5) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 9, weight: .semibold))
+                Text("Local model")
+                    .font(.caption)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Color.primary.opacity(0.07)))
+            .overlay {
+                Capsule().strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+            }
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showPopover, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(SkyfallCore.LITERT_MODEL_FILENAME)
+                    .font(.caption.monospaced())
+                Text("NPU decode / GPU vision")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("No network requests")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+        }
+        .accessibilityLabel("Local model")
+        .accessibilityHint("Model file, backend, and network guarantee")
+    }
+}
+
+// MARK: - Click ripples
+
+/// The ripple feedback store: each performed click drops an expanding,
+/// fading ring at its point on the click-through overlay. Points use the
+/// same screen coordinate space as the pointer preview.
+@MainActor
+final class RippleStore: ObservableObject {
+    struct Mark: Identifiable {
+        let id = UUID()
+        let point: CGPoint
+    }
+
+    @Published var marks: [Mark] = []
+    @Published var expanded: Set<UUID> = []
+
+    func addRipple(at point: CGPoint, reduceMotion: Bool = false) {
+        let mark = Mark(point: point)
+        marks.append(mark)
+        if reduceMotion {
+            // No expansion: a plain ring that fades out where it landed.
+            withAnimation(.easeIn(duration: 0.4)) {
+                expanded.insert(mark.id)
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.45)) {
+                expanded.insert(mark.id)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+            self.marks.removeAll { $0.id == mark.id }
+            self.expanded.remove(mark.id)
+        }
+    }
+}
+
+/// The click-through ripple overlay: expanding rings where Skyfall clicked.
+/// Purely visual — the panel ignores mouse events, so input passes through.
+struct RippleOverlayView: View {
+    @ObservedObject var store: RippleStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                ForEach(store.marks) { mark in
+                    let grew = store.expanded.contains(mark.id)
+                    Circle()
+                        .strokeBorder(Color.accentColor, lineWidth: 2.5)
+                        .frame(width: 26, height: 26)
+                        .scaleEffect(reduceMotion ? 1 : (grew ? 2.4 : 1))
+                        .opacity(grew ? 0 : 0.9)
+                        .position(mark.point)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Pointer preview
+
+/// The click-through pointer preview: a ring at the proposed point, labelled
+/// with the element label. A preview - nothing is clicked.
+public struct PointerPreviewView: View {
+    public var action: ProposedAction
+    /// Snapshot mode: place the ring at this canvas point instead of the
+    /// action's screen point (the live panel uses the screen point).
+    public var canvasPoint: CGPoint? = nil
+
+    public init(action: ProposedAction, canvasPoint: CGPoint? = nil) {
+        self.action = action
+        self.canvasPoint = canvasPoint
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            let point = canvasPoint ?? action.point
+                ?? CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                switch action.kind {
+                case .click where action.point != nil:
+                    clickOverlay(point: point)
+                case .type where action.point != nil:
+                    LabelChipView(text: "type \"\(action.text ?? "")\"")
+                        .offset(x: point.x + 14, y: point.y - 13)
+                case .scroll where action.point != nil:
+                    scrollOverlay(point: point)
+                case .point where action.point != nil:
+                    pointOverlay(point: point)
+                case .highlight where action.point != nil:
+                    highlightOverlay(point: point)
+                case .answer, .decline, .ask:
+                    // The card carries these; the overlay stays clear.
+                    EmptyView()
+                default:
+                    // No screen point (open, press, and any point-less
+                    // kind like a plain "scroll down"): present as a
+                    // Skyfall notification banner at the top of the screen
+                    // instead of an ambiguous overlay at the center, so it
+                    // is clear the preview comes from Skyfall.
+                    VStack {
+                        SkyfallNotificationBanner(action: action)
+                            .id(notificationIdentity)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, 28)
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Pointer preview")
+            .accessibilityValue(pointerValue)
+        }
+    }
+
+    @ViewBuilder
+    private func clickOverlay(point: CGPoint) -> some View {
+        ZStack {
+            Circle()
+                .strokeBorder(Color.accentColor, lineWidth: 3)
+                .frame(width: 52, height: 52)
+            Circle()
+                .fill(Color.accentColor.opacity(0.85))
+                .frame(width: 6, height: 6)
+        }
+        .position(x: point.x, y: point.y)
+
+        LabelChipView(text: action.label ?? action.visionTarget ?? "")
+            .offset(x: point.x + 34, y: point.y - 13)
+    }
+
+    /// Identity for the notification banner: a new proposal re-creates the
+    /// banner so its entrance animation plays once per proposal, not on
+    /// every tick re-render.
+    private var notificationIdentity: String {
+        "\(action.kind)|\(action.label ?? "")|\(action.text ?? "")|\(action.keys ?? "")|\(action.app ?? "")"
+    }
+
+    @ViewBuilder
+    private func scrollOverlay(point: CGPoint) -> some View {
+        Image(systemName: action.direction == .up ? "arrow.up" : "arrow.down")
+            .font(.system(size: 26, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .position(x: point.x, y: point.y)
+
+        LabelChipView(text: "scroll \(action.direction?.rawValue ?? "")")
+            .offset(x: point.x + 22, y: point.y - 11)
+    }
+
+    @ViewBuilder
+    private func pointOverlay(point: CGPoint) -> some View {
+        Circle()
+            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [6, 4]))
+            .frame(width: 52, height: 52)
+            .position(x: point.x, y: point.y)
+
+        LabelChipView(text: action.label ?? action.visionTarget ?? "")
+            .offset(x: point.x + 34, y: point.y - 13)
+    }
+
+    @ViewBuilder
+    private func highlightOverlay(point: CGPoint) -> some View {
+        let width = max(action.width ?? 80, 24)
+        let height = max(action.height ?? 18, 12)
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .strokeBorder(Color.accentColor, lineWidth: 2)
+            .background(
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.18))
+            )
+            .frame(width: width, height: height)
+            .position(x: point.x + width / 2, y: point.y + height / 2)
+
+        LabelChipView(text: action.label ?? action.text ?? "")
+            .offset(x: point.x, y: point.y - 22)
+    }
+
+    private var pointerValue: String {
+        switch action.kind {
+        case .click:
+            return "Proposed click on \(action.label ?? action.visionTarget ?? "target"), nothing is clicked"
+        case .key:
+            return "Proposed press \(action.keys ?? ""), nothing is pressed"
+        case .type:
+            return "Proposed type \(action.text ?? ""), nothing is typed"
+        case .scroll:
+            return "Proposed scroll \(action.direction?.rawValue ?? ""), nothing scrolls"
+        case .open:
+            return "Proposed open \(action.app ?? ""), nothing opens"
+        case .openURL:
+            return "Proposed open \(action.label ?? action.text ?? ""), nothing opens"
+        case .point:
+            return "Pointing at \(action.label ?? action.visionTarget ?? "target"), nothing is clicked"
+        case .highlight:
+            return "Highlighting \(action.label ?? action.text ?? "text"), nothing is clicked"
+        case .answer:
+            return "Answer: \(action.text ?? "")"
+        case .decline:
+            return "Declined: \(action.text ?? "")"
+        case .ask:
+            return action.question ?? ""
+        }
+    }
+}
+
+/// The app icon for an `open` action: the running app's icon, falling back to
+/// the installed bundle's icon when the app has not launched yet (or its icon
+/// is not loaded) — so the preview shows the real icon instead of a
+/// placeholder.
+private func appIcon(named name: String, bundleId: String? = nil) -> NSImage? {
+    if let running = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == name }),
+       let icon = running.icon {
+        return icon
+    }
+    if let bundleId, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
+        return NSWorkspace.shared.icon(forFile: url.path)
+    }
+    return nil
+}
+
+/// A notification-style banner for previews that carry no screen point
+/// (open, open URL, press). It is headlined from Skyfall — orb and app name —
+/// so it never reads as part of the target app, and it slides in when a new
+/// proposal arrives (the pointer view re-creates it per proposal via `.id`).
+private struct SkyfallNotificationBanner: View {
+    let action: ProposedAction
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 12) {
+            // Skyfall attribution: the orb and the app name.
+            SkyfallMarkView(activity: .idle)
+                .frame(width: 24, height: 24)
+            Text("Skyfall")
+                .font(.callout.weight(.semibold))
+            Divider()
+                .frame(height: 18)
+            actionContent
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 460)
+        .panelSurface()
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
+        .opacity(appeared ? 1 : 0)
+        .offset(y: appeared ? 0 : -14)
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.75)) {
+                appeared = true
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Skyfall notification: \(summary)")
+    }
+
+    private var summary: String {
+        switch action.kind {
+        case .open: return "Open \(action.label ?? "")"
+        case .openURL: return "Open \(action.text ?? action.label ?? "")"
+        case .key: return "Press \(action.keys ?? "")"
+        case .scroll: return scrollText
+        case .type: return "Type \(action.text ?? "")"
+        default: return action.label ?? ""
+        }
+    }
+
+    private var scrollText: String {
+        let base = "Scroll \(action.direction?.rawValue ?? "")"
+        return (action.amount ?? 1) > 1 ? "\(base) ×\(action.amount ?? 1)" : base
+    }
+
+    @ViewBuilder
+    private var actionContent: some View {
+        switch action.kind {
+        case .open:
+            HStack(spacing: 8) {
+                if let icon = appIcon(named: action.app ?? "", bundleId: action.appBundleId) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 26, height: 26)
+                }
+                Text("Open \(action.label ?? "")")
+                    .font(.callout)
+            }
+        case .openURL:
+            HStack(spacing: 8) {
+                Image(systemName: "link")
+                    .font(.system(size: 15, weight: .medium))
+                Text("Open \(action.text ?? action.label ?? "")")
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        case .key:
+            HStack(spacing: 8) {
+                Text("Press")
+                    .font(.callout)
+                PanelFill()
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .frame(width: 44, height: 26)
+                    .overlay {
+                        Text(action.keys ?? "")
+                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+                    }
+            }
+        case .scroll:
+            HStack(spacing: 8) {
+                Image(systemName: action.direction == .up ? "arrow.up" : "arrow.down")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(scrollText)
+                    .font(.callout)
+            }
+        case .type:
+            HStack(spacing: 8) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 15, weight: .medium))
+                Text("Type \"\(action.text ?? "")\"")
+                    .font(.callout)
+            }
+        default:
+            Text(action.label ?? "")
+                .font(.callout)
+        }
+    }
+}
+
+struct LabelChipView: View {
+    var text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(PanelFill().clipShape(Capsule()))
+            .overlay {
+                Capsule().strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+            }
+            .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+    }
+}
+
+// MARK: - Materials
+
+/// An app/snapshot override for the system Reduce Transparency setting (the
+/// system key path is read-only in the SDK, so the override rides beside it).
+private struct ReduceTransparencyOverrideKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+/// Snapshot mode: `ImageRenderer` has no window behind the view, so system
+/// materials come out grey. The harness sets this and swaps the materials for
+/// an equivalent translucent fill, over a desktop-like backdrop, so the PNGs
+/// look like the running app. The live app never sets it.
+private struct SnapshotSurfaceKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var skyfallReduceTransparency: Bool {
+        get { self[ReduceTransparencyOverrideKey.self] }
+        set { self[ReduceTransparencyOverrideKey.self] = newValue }
+    }
+
+    var skyfallSnapshotSurface: Bool {
+        get { self[SnapshotSurfaceKey.self] }
+        set { self[SnapshotSurfaceKey.self] = newValue }
+    }
+}
+
+/// System Settings › Accessibility › Display › Increase Contrast. SwiftUI
+/// has no environment key for it, so the preference domain is read once per
+/// process; under Increase Contrast the separators draw one point thick
+/// instead of half a point.
+private enum Contrast {
+    static let enabled: Bool = {
+        guard let value = CFPreferencesCopyAppValue(
+            "highContrastMode" as CFString,
+            "com.apple.universalaccess" as CFString
+        ) as? Int else { return false }
+        return value != 0
+    }()
+
+    static var separatorLineWidth: CGFloat { enabled ? 1.0 : 0.5 }
+}
+
+/// The panel surface: a system material, solid window background under
+/// Reduce Transparency, or (snapshot mode only) the translucent fill that
+/// stands in for the material in ImageRenderer.
+private struct PanelSurface: View {
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.skyfallReduceTransparency) private var overrideReduceTransparency
+    @Environment(\.skyfallSnapshotSurface) private var snapshotSurface
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var reduceTransparency: Bool { systemReduceTransparency || overrideReduceTransparency }
+
+    var body: some View {
+        Group {
+            if reduceTransparency {
+                Color(nsColor: .windowBackgroundColor)
+            } else if snapshotSurface {
+                Rectangle().fill(PanelSurface.snapshotFill(colorScheme: colorScheme))
+            } else {
+                Rectangle().fill(.thickMaterial)
+            }
+        }
+    }
+
+    /// White ~85% in Light, dark ~80% in Dark: the material's look without a
+    /// window to blur.
+    static func snapshotFill(colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color(white: 0.13).opacity(0.80) : Color.white.opacity(0.85)
+    }
+}
+
+extension View {
+    /// Material-or-solid background honoring Reduce Transparency.
+    func panelSurface() -> some View {
+        background(PanelSurface())
+    }
+}
+
+/// The same surface as a fill, for shapes (the card arrow, label chips, the
+/// orb) that clip a panel-material background.
+struct PanelFill: View {
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.skyfallReduceTransparency) private var overrideReduceTransparency
+    @Environment(\.skyfallSnapshotSurface) private var snapshotSurface
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var reduceTransparency: Bool { systemReduceTransparency || overrideReduceTransparency }
+
+    var body: some View {
+        Rectangle()
+            .fill(
+                reduceTransparency ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+                : snapshotSurface ? AnyShapeStyle(PanelSurface.snapshotFill(colorScheme: colorScheme))
+                : AnyShapeStyle(.thickMaterial)
+            )
+    }
+}
+
+/// The card's down-pointing arrow.
+struct CardArrowShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+extension Color {
+    /// Green for completed-step captions with enough contrast for small text on
+    /// the panel material: a darker green in Light, the system green in Dark.
+    static let completedStepLabel = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
+            ? .systemGreen
+            : NSColor(srgbRed: 0.10, green: 0.50, blue: 0.22, alpha: 1)
+    })
+}
