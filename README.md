@@ -23,9 +23,22 @@ bash scripts/build_app.sh --release
 open build/Christmas.app
 ```
 
-The workspace opens with the camera and assistant off. Click a card or start the camera, show one open hand and move your index fingertip over a card. Pinch until the card shows a checkmark. The card stays targeted through small movements and brief tracking gaps. Open your fingers before selecting again. By default a pinch selects. Turn on **Pinch to open** to launch Calculator, Clock, Dictionary or Chess directly. Clicking a card always opens it. Return focus to Christmas before the next pinch. Stopping the camera turns off pinch launching. The [spatial interface reference](https://x.com/nisshp27/status/2133300937062322190) inspired this layout.
+The camera and assistant start off. Click a card, or start the camera, show an open hand, point at a card and pinch until the checkmark appears. Release between gestures. Enable Pinch to open/run to act on pinches across all pages. Clicks always act directly. Stop camera to reset the switch.
 
-Start assistant launches setup for local models and permissions. Christmas keeps its own settings and model directory. The four local launcher cards are independent of assistant settings. Preview mode proposes assistant actions. Live mode can operate the Mac. Stop with Shift-Command-Escape when the assistant is running. Close or minimize the workspace to stop camera capture. Return via the sparkle menu.
+Swipe an upright open hand sideways across the centre or use the tabs.
+
+| Page | Controls |
+| --- | --- |
+| Apps | Calculator, Clock, Dictionary and Chess |
+| Work | Finder, Notes, Safari and Calendar |
+| Audio | Volume down, volume up, mute and play/pause. Uses system media keys and requires Accessibility. |
+| Desk | 25-minute focus or 5-minute break countdown, hand overlay and manual Ghost Shield. Select the active timer again to clear it. |
+
+With the camera running, hold an open hand steady for about 0.7 seconds while the launched app is frontmost to return. A floating indicator shows progress and includes a camera stop button. Background gestures pause in unrelated apps. Close or minimize Christmas to stop capture.
+
+Start assistant opens the separate local model and permissions setup. With the assistant and pinch actions enabled in Safari launched from Work, extend your index and middle fingers, curl the others and move up/down to scroll or left/right for next/previous tab. Lower your hand between strokes. Preview proposes assistant actions. Live mode can operate the Mac. Shift-Command-Escape stops the assistant. Direct launcher, audio and Desk controls work independently of Live mode.
+
+Ghost Shield places opaque panels on connected displays and stops the camera. It does not lock the Mac. Restore by clicking Restore displays or using the Christmas menu. Automatic approach prediction remains a separate experiment.
 
 ## Stage 01 · First walks
 

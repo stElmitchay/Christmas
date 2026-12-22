@@ -1097,6 +1097,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func restoreDisplays() { workspace.veil.restore() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        workspace.browserCommand = { [weak self] command in
+            guard let self, let real = self.driver as? RealSession,
+                  self.store.snapshot.request == nil, !self.store.snapshot.paused,
+                  NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Safari" else { return }
+            real.submitRequest(command, previewOnly: !real.liveMode)
+        }
         workspace.interruptAssistant = { [weak self] in
             if self?.store.snapshot.request != nil { self?.session?.globalStop() }
         }

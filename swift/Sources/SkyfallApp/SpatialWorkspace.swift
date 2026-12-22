@@ -45,7 +45,10 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var result: String?
     private var palm: (scale: CGFloat, time: Double)?
     var startAssistant: () -> Void = {}
-    @Published private(set) var desk = false
+    @Published private(set) var page = WorkspacePage.apps
+    var desk: Bool { page == .desk }
+    var browserCommand: (String) -> Void = { _ in }
+    private var stroke = BrowserStroke()
     @Published private(set) var handMap = true
     @Published private(set) var timerEnd: Date?
     @Published private(set) var timerTool: DeskTool?
@@ -69,6 +72,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         beacon.hide()
+        stroke = BrowserStroke()
         launchedPID = nil
         inputAfter = ProcessInfo.processInfo.systemUptime + 0.35
         pinch = PinchSelector()
@@ -118,6 +122,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     func stop() {
         beacon.hide()
+        stroke = BrowserStroke()
         launchedPID = nil
         swipe = PageSwipe()
         generation += 1
@@ -171,9 +176,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    func switchPage() {
+    func switchPage(_ destination: WorkspacePage) {
         guard !veil.active, !opening else { return }
-        desk.toggle()
+        page = destination
         pinch = PinchSelector()
         inputAfter = ProcessInfo.processInfo.systemUptime + 0.4
         selected = nil
@@ -181,7 +186,14 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         result = nil
     }
 
-    func label(_ app: WorkspaceApp) -> String { desk ? app.tool.rawValue : app.rawValue }
+    func label(_ app: WorkspaceApp) -> String {
+        switch page {
+        case .desk: app.tool.rawValue
+        case .audio: app.audio.title
+        case .work: app.workURL.deletingPathExtension().lastPathComponent
+        case .apps: app.rawValue
+        }
+    }
 
     private func runTool(_ tool: DeskTool) {
         switch tool {
@@ -212,14 +224,17 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         result = nil
         guard open else { return }
         if desk { runTool(app.tool); return }
+        if page == .audio { result = app.sendMediaKey(); return }
+        let url = page == .work ? app.workURL : app.url
+        let title = label(app)
         opening = true
-        result = "Opening " + app.rawValue + "…"
+        result = "Opening " + title + "…"
         let id = generation
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        NSWorkspace.shared.openApplication(at: app.url, configuration: configuration) { [weak self] launched, error in
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { [weak self] launched, error in
             let pid = launched?.processIdentifier
-            let success = error == nil && launched?.bundleURL?.standardizedFileURL.path == app.url.path
+            let success = error == nil && launched?.bundleIdentifier != nil && launched?.bundleIdentifier == Bundle(url: url)?.bundleIdentifier
             Task { @MainActor in
                 guard let self else { return }
                 self.opening = false
@@ -228,7 +243,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                     self.launchedPID = pid
                     self.recallAfter = ProcessInfo.processInfo.systemUptime + 0.55
                 }
-                self.result = success ? "Opened " + app.rawValue : "Could not open " + app.rawValue
+                self.result = success ? "Opened " + title : "Could not open " + title
             }
         }
     }
@@ -240,6 +255,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             if let launchedPID, sample.timestamp >= recallAfter,
                NSWorkspace.shared.frontmostApplication?.processIdentifier == launchedPID {
                 status = "Hold up an open hand to return"
+                if pinchToOpen, assistantStarted, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Safari",
+                   let command = stroke.command(sample) { browserCommand(command) }
                 beacon.observe(sample, screen: window?.screen)
             } else {
                 beacon.hide()
@@ -250,7 +267,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         beacon.hide()
         guard sample.timestamp >= inputAfter else { return }
         if swipe.accept(center: sample.openHandCenter, time: sample.timestamp) {
-            switchPage()
+            let pages = WorkspacePage.allCases
+            let index = pages.firstIndex(of: page) ?? 0
+            switchPage(pages[(index + swipe.direction + pages.count) % pages.count])
             return
         }
         let target = WorkspaceApp.allCases.first { app in

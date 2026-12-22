@@ -35,7 +35,7 @@ struct WorkspaceView: View {
                     chrome
                     ForEach(WorkspaceApp.allCases, id: \.self) { app in
                         Button { workspace.select(app, open: true) } label: {
-                            FloatingCard(app: app, desk: workspace.desk,
+                            FloatingCard(app: app, page: workspace.page,
                                          selected: workspace.selected == app,
                                          hovering: workspace.hover == app, progress: workspace.progress,
                                          handMap: workspace.handMap, timerTool: workspace.timerTool)
@@ -50,7 +50,7 @@ struct WorkspaceView: View {
                         HandOverlay(frame: frame, showMap: workspace.handMap).allowsHitTesting(false)
                     }
                 }
-                .animation(reduceMotion ? nil : .spring(duration: 0.32), value: workspace.desk)
+                .animation(reduceMotion ? nil : .spring(duration: 0.32), value: workspace.page)
             }
             .aspectRatio(4/3, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 28))
@@ -62,9 +62,9 @@ struct WorkspaceView: View {
                     Text(hint).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Toggle(workspace.desk ? "Pinch to run" : "Pinch to open", isOn: $workspace.pinchToOpen)
+                Toggle(workspace.desk || workspace.page == .audio ? "Pinch to run" : "Pinch to open", isOn: $workspace.pinchToOpen)
                     .toggleStyle(.switch).tint(.teal)
-                    .help("Enables app launches and desk actions. Stops when the camera stops.")
+                    .help("Enables app launches, Safari gestures, audio and desk actions. Stops when the camera stops.")
             }
         }
         .padding(16).frame(minWidth: 640, minHeight: 580)
@@ -73,6 +73,8 @@ struct WorkspaceView: View {
 
     private var hint: String {
         if !workspace.pinchToOpen { return "Pinch selects. Click to run, or turn on pinch actions." }
+        if workspace.page == .audio { return "System media keys require Accessibility access." }
+        if workspace.page == .work { return "Safari · two fingers for scroll and tabs with assistant on." }
         return workspace.desk ? "Shield stops the camera. Click Restore displays to return."
             : "Hold your open hand up in the launched app to return."
     }
@@ -127,20 +129,19 @@ struct WorkspaceView: View {
             }.shadow(radius: 3)
             Spacer()
             HStack(spacing: 2) {
-                tab("Apps", icon: "square.grid.2x2.fill", desk: false)
-                tab("Desk", icon: "slider.horizontal.3", desk: true)
+                ForEach(WorkspacePage.allCases, id: \.self) { page in tab(page) }
             }.padding(4).background(.black.opacity(0.65), in: Capsule())
             Label("Swipe an open hand across the centre", systemImage: "arrow.left.and.right")
                 .font(.caption.weight(.medium)).shadow(radius: 3)
         }.padding(16)
     }
 
-    private func tab(_ text: String, icon: String, desk: Bool) -> some View {
-        let active = desk == workspace.desk
+    private func tab(_ page: WorkspacePage) -> some View {
+        let active = page == workspace.page
         return Button {
-            if !active { workspace.switchPage() }
+            if !active { workspace.switchPage(page) }
         } label: {
-            Label(text, systemImage: icon).font(.callout.bold())
+            Label(page.rawValue, systemImage: page.symbol).font(.callout.bold())
                 .padding(.horizontal, 17).padding(.vertical, 7)
                 .foregroundStyle(active ? night : .white)
                 .background(active ? frost : .clear, in: Capsule())
@@ -150,7 +151,7 @@ struct WorkspaceView: View {
 
 private struct FloatingCard: View {
     let app: WorkspaceApp
-    let desk: Bool
+    let page: WorkspacePage
     let selected: Bool
     let hovering: Bool
     let progress: Double
@@ -159,7 +160,9 @@ private struct FloatingCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var caption: String {
-        if !desk { return app.rawValue }
+        if page == .audio { return app.audio.title }
+        if page == .work { return app.workURL.deletingPathExtension().lastPathComponent }
+        if page == .apps { return app.rawValue }
         if timerTool == app.tool { return "End " + app.tool.rawValue.lowercased() }
         switch app.tool {
         case .focus: return "Focus · 25m"
@@ -172,12 +175,12 @@ private struct FloatingCard: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         VStack(spacing: 7) {
-            if desk {
-                Image(systemName: app.tool.symbol).font(.system(size: 30, weight: .medium))
+            if page == .desk || page == .audio {
+                Image(systemName: page == .audio ? app.audio.icon : app.tool.symbol).font(.system(size: 30, weight: .medium))
                     .foregroundStyle(frost).frame(width: 52, height: 52)
                     .background(frost.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
             } else {
-                Image(nsImage: app.icon).resizable().frame(width: 58, height: 58)
+                Image(nsImage: page == .work ? NSWorkspace.shared.icon(forFile: app.workURL.path) : app.icon).resizable().frame(width: 58, height: 58)
             }
             Text(caption).font(.headline).lineLimit(1).minimumScaleFactor(0.72)
         }
