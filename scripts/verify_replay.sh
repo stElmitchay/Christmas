@@ -304,11 +304,15 @@ do {
     let engine = HandControlEngine(poster: poster)
     let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
 
-    // Move cursor
-    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.7, middlePinchRatio: 0.8,
+    // Move cursor & verify micro-jitter deadzone holds steady
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.52), pinchRatio: 0.7, middlePinchRatio: 0.8,
                        scrollAnchor: nil, time: 1.0, screenBounds: screen, postSystemEvents: true)
-    check(poster.moves.count == 1 && abs(poster.moves[0].x - 720) < 1 && abs(poster.moves[0].y - 450) < 1,
-          "Scene 3: Air Control maps center hand point to center screen cursor")
+    let anchorPt = poster.moves.last ?? .zero
+    _ = engine.process(tip: CGPoint(x: 0.501, y: 0.521), pinchRatio: 0.7, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.033, screenBounds: screen, postSystemEvents: true)
+    let afterJitter = poster.moves.last ?? .zero
+    check(abs(anchorPt.x - 720) < 1 && abs(afterJitter.x - anchorPt.x) < 0.01 && abs(afterJitter.y - anchorPt.y) < 0.01,
+          "Scene 3: Air Control maps hand point cleanly and suppresses micro-jitter in deadzone")
 
     // Quick pinch -> click + release
     _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.30, middlePinchRatio: 0.8,

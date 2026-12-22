@@ -706,7 +706,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             // While holding open hand to return, freeze cursor movement so nothing clicks accidentally
             let postEvents = returnProgress < 0.25
             let snap = airControl.process(
-                tip: sample.tip,
+                tip: sample.stableCursorPoint,
                 pinchRatio: ratio,
                 middlePinchRatio: middleRatio,
                 scrollAnchor: scrollAnchor,
@@ -758,7 +758,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         } else {
             // On Office / Room tabs, Air Control can still drive cursor & clicks inside the window!
             let snap = airControl.process(
-                tip: sample.tip,
+                tip: sample.stableCursorPoint,
                 pinchRatio: ratio,
                 middlePinchRatio: middleRatio,
                 scrollAnchor: scrollAnchor,

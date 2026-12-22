@@ -10,6 +10,21 @@ struct HandFrame: Sendable {
     let timestamp: Double
     var tip: CGPoint? { points[.indexTip] }
 
+    /// Stabilized cursor anchor: blends index/middle knuckles with fingertip so
+    /// Vision fingertip noise and pinch closure do not shake the macOS cursor.
+    var stableCursorPoint: CGPoint? {
+        if let iMCP = points[.indexMCP], let mMCP = points[.middleMCP], let tip = points[.indexTip] {
+            return CGPoint(
+                x: iMCP.x * 0.45 + mMCP.x * 0.30 + tip.x * 0.25,
+                y: iMCP.y * 0.45 + mMCP.y * 0.30 + tip.y * 0.25
+            )
+        }
+        if let iMCP = points[.indexMCP], let tip = points[.indexTip] {
+            return CGPoint(x: iMCP.x * 0.65 + tip.x * 0.35, y: iMCP.y * 0.65 + tip.y * 0.35)
+        }
+        return points[.indexTip]
+    }
+
     var palmScale: CGFloat? {
         if let wrist = points[.wrist], let knuckle = points[.middleMCP] {
             let length = distance(wrist, knuckle)

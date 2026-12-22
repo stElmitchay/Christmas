@@ -163,25 +163,29 @@ struct OneEuroScalarFilter: Sendable {
 /// Converts 30 FPS hand landmarks into smooth, real macOS cursor movement,
 /// pinch-to-click, double-click, pinch-and-drag, right-click and continuous 2-finger scroll.
 final class HandControlEngine {
-    // Active camera box mapped to 100% of screen so edges/Dock/menu bar are effortless to reach.
-    private let marginX: CGFloat = 0.14
-    private let marginY: CGFloat = 0.16
+    // Active camera box mapped to 100% of screen; slightly lower vertical band matches natural seated hand posture.
+    private let marginX: CGFloat = 0.16
+    private let marginTopY: CGFloat = 0.20
+    private let marginBottomY: CGFloat = 0.16
 
     // Pinch hysteresis thresholds (normalized to palm scale)
-    private let prePinchFreezeRatio: CGFloat = 0.45
+    private let prePinchFreezeRatio: CGFloat = 0.46
     private let pinchCloseRatio: CGFloat = 0.36
     private let pinchReleaseRatio: CGFloat = 0.46
     private let rightPinchCloseRatio: CGFloat = 0.33
 
-    private let dragHoldThreshold: Double = 0.28
-    private let dragMoveThresholdPx: CGFloat = 18
+    private let dragHoldThreshold: Double = 0.32
+    private let dragMoveThresholdPx: CGFloat = 26
     private let doubleClickWindow: Double = 0.45
-    private let doubleClickRadiusPx: CGFloat = 30
+    private let doubleClickRadiusPx: CGFloat = 34
+    private let restDeadzonePx: CGFloat = 4.0
 
-    private var filterX = OneEuroScalarFilter(minCutoff: 1.7, beta: 0.09)
-    private var filterY = OneEuroScalarFilter(minCutoff: 1.7, beta: 0.09)
+    // Rock-steady hover (0.55 Hz) with fast adaptive whip (beta 0.018)
+    private var filterX = OneEuroScalarFilter(minCutoff: 0.55, beta: 0.018, dCutoff: 1.0)
+    private var filterY = OneEuroScalarFilter(minCutoff: 0.55, beta: 0.018, dCutoff: 1.0)
 
     private var currentPoint: CGPoint = .zero
+    private var lastPostedPoint: CGPoint?
     private var hasPoint = false
 
     // Pinch / drag state
@@ -197,9 +201,11 @@ final class HandControlEngine {
     // Right-click cooldown
     private var rightClickCooldownUntil: Double = 0
 
-    // Two-finger scroll state
+    // Two-finger scroll state (with gentle damping for trackpad-like smoothness)
     private var lastScrollAnchor: CGPoint?
     private var lastScrollTime: Double = 0
+    private var smoothScrollVx: Double = 0
+    private var smoothScrollVy: Double = 0
 
     let poster: AirInputPosting
 
@@ -215,14 +221,17 @@ final class HandControlEngine {
         pinchDownSent = false
         dragging = false
         lastScrollAnchor = nil
+        smoothScrollVx = 0
+        smoothScrollVy = 0
         filterX.reset()
         filterY.reset()
+        lastPostedPoint = nil
         hasPoint = false
     }
 
     func mapToScreen(_ normalized: CGPoint, screenBounds: CGRect) -> CGPoint {
         let nx = max(0, min(1, (normalized.x - marginX) / (1 - 2 * marginX)))
-        let ny = max(0, min(1, (normalized.y - marginY) / (1 - 2 * marginY)))
+        let ny = max(0, min(1, (normalized.y - marginTopY) / (1 - marginTopY - marginBottomY)))
         return CGPoint(
             x: screenBounds.minX + nx * screenBounds.width,
             y: screenBounds.minY + ny * screenBounds.height
@@ -262,14 +271,19 @@ final class HandControlEngine {
         // 1. Continuous 2-finger smooth scroll (takes priority when not actively dragging)
         if !pinchActive, let anchor = scrollAnchor, (pinchRatio ?? 1.0) > prePinchFreezeRatio {
             if let prev = lastScrollAnchor, time - lastScrollTime < 0.25 {
-                let rawDx = anchor.x - prev.x
-                let rawDy = anchor.y - prev.y
-                let dyPixels = abs(rawDy) > 0.0035 ? Int32((rawDy * screenBounds.height * 1.45).rounded()) : 0
-                let dxPixels = abs(rawDx) > 0.005 ? Int32((rawDx * screenBounds.width * 1.1).rounded()) : 0
+                let rawDx = Double(anchor.x - prev.x)
+                let rawDy = Double(anchor.y - prev.y)
+                smoothScrollVx = smoothScrollVx * 0.45 + rawDx * 0.55
+                smoothScrollVy = smoothScrollVy * 0.45 + rawDy * 0.55
+                let dyPixels = abs(smoothScrollVy) > 0.003 ? Int32((smoothScrollVy * Double(screenBounds.height) * 1.35).rounded()) : 0
+                let dxPixels = abs(smoothScrollVx) > 0.005 ? Int32((smoothScrollVx * Double(screenBounds.width) * 1.05).rounded()) : 0
                 if (dyPixels != 0 || dxPixels != 0), canPost {
                     let target = hasPoint ? currentPoint : mapToScreen(anchor, screenBounds: screenBounds)
                     poster.scroll(dx: dxPixels, dy: dyPixels, at: target)
                 }
+            } else {
+                smoothScrollVx = 0
+                smoothScrollVy = 0
             }
             lastScrollAnchor = anchor
             lastScrollTime = time
@@ -283,15 +297,22 @@ final class HandControlEngine {
             )
         }
         lastScrollAnchor = nil
+        smoothScrollVx = 0
+        smoothScrollVy = 0
 
-        // 2. Smooth cursor tracking with pre-pinch freeze so closing fingers never knocks pointer off target
+        // 2. Smooth cursor tracking with One-Euro filter + micro-jitter deadzone + pre-pinch freeze
         let rawScreen = mapToScreen(tip, screenBounds: screenBounds)
         let freezingForClick = !dragging && (pinchActive || (pinchRatio ?? 1.0) < prePinchFreezeRatio)
         if !freezingForClick || !hasPoint {
             let fx = filterX.filter(Double(rawScreen.x), at: time)
             let fy = filterY.filter(Double(rawScreen.y), at: time)
-            currentPoint = CGPoint(x: fx, y: fy)
-            hasPoint = true
+            let candidate = CGPoint(x: fx, y: fy)
+            if !hasPoint {
+                currentPoint = candidate
+                hasPoint = true
+            } else if hypot(candidate.x - currentPoint.x, candidate.y - currentPoint.y) >= restDeadzonePx {
+                currentPoint = candidate
+            }
         }
 
         // 3. Thumb + Middle pinch -> Right click (when not left-pinching)
@@ -397,9 +418,13 @@ final class HandControlEngine {
             }
         }
 
-        // 5. Standard pointer movement
+        // 5. Standard pointer movement (skip posting when held inside deadzone for zero micro-shake)
         if canPost {
-            poster.moveCursor(to: currentPoint)
+            let movedEnough = lastPostedPoint.map { hypot(currentPoint.x - $0.x, currentPoint.y - $0.y) >= 0.5 } ?? true
+            if movedEnough {
+                poster.moveCursor(to: currentPoint)
+                lastPostedPoint = currentPoint
+            }
         }
         let progress = pinchRatio.map { r in
             max(0, min(1, Double((prePinchFreezeRatio - r) / (prePinchFreezeRatio - pinchCloseRatio))))
@@ -438,10 +463,10 @@ final class AirControlOverlay: ObservableObject {
         }
         ensurePanels()
 
-        // Position top pill centered at top of main screen
+        // Position compact Dynamic-Island-style pill tucked neatly at top center
         if let hudPanel, let area = NSScreen.main?.visibleFrame {
-            let w: CGFloat = next.accessibilityGranted ? 320 : 410
-            hudPanel.setFrame(NSRect(x: area.midX - w / 2, y: area.maxY - 58, width: w, height: 48), display: true)
+            let w: CGFloat = next.accessibilityGranted ? 248 : 340
+            hudPanel.setFrame(NSRect(x: area.midX - w / 2, y: area.maxY - 40, width: w, height: 34), display: true)
             if !hudPanel.isVisible { hudPanel.orderFrontRegardless() }
         }
 
@@ -518,52 +543,49 @@ private struct AirHUDChipView: View {
     @ObservedObject var overlay: AirControlOverlay
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button(action: overlay.onOpenChristmas) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     ZStack {
-                        Circle().stroke(.white.opacity(0.18), lineWidth: 2.5)
+                        Circle().stroke(.white.opacity(0.18), lineWidth: 2)
                         if overlay.returnProgress > 0 {
                             Circle().trim(from: 0, to: overlay.returnProgress)
-                                .stroke(.mint, lineWidth: 2.5)
+                                .stroke(.mint, lineWidth: 2)
                                 .rotationEffect(.degrees(-90))
                         }
                         Image(systemName: iconName)
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(.mint)
                     }
-                    .frame(width: 26, height: 26)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(overlay.returnProgress > 0 ? "Returning to Christmas…" : "Air Control · \(overlay.snapshot.mode.rawValue)")
-                            .font(.caption.weight(.bold))
-                        Text(overlay.snapshot.accessibilityGranted ? "Pinch click/drag · 2-finger scroll · Open hand home" : "Accessibility needed for clicks & scroll")
-                            .font(.caption2).foregroundStyle(.white.opacity(0.75))
-                    }
+                    .frame(width: 22, height: 22)
+                    Text(overlay.returnProgress > 0 ? "Returning…" : "Christmas · \(overlay.snapshot.mode.rawValue)")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
                 }
             }
             .buttonStyle(.plain)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
 
             if !overlay.snapshot.accessibilityGranted {
                 Button("Enable") { overlay.onRequestAccessibility() }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
-                    .controlSize(.small)
+                    .controlSize(.mini)
             }
             Button(action: overlay.onStop) {
                 Image(systemName: "stop.circle.fill")
-                    .font(.system(size: 16))
+                    .font(.system(size: 14))
                     .foregroundStyle(.orange)
             }
             .buttonStyle(.plain)
             .help("Emergency stop (⇧⌘⎋)")
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Color(red: 0.04, green: 0.09, blue: 0.14).opacity(0.95), in: Capsule())
-        .overlay(Capsule().stroke(overlay.snapshot.accessibilityGranted ? Color.mint.opacity(0.55) : Color.orange.opacity(0.8), lineWidth: 1.2))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color(red: 0.04, green: 0.09, blue: 0.14).opacity(0.92), in: Capsule())
+        .overlay(Capsule().stroke(overlay.snapshot.accessibilityGranted ? Color.mint.opacity(0.45) : Color.orange.opacity(0.8), lineWidth: 1))
     }
 
     private var iconName: String {
