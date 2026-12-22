@@ -111,14 +111,12 @@ struct HandInteraction {
     private var pressAnchor = CGPoint.zero
     private var candidate: Bool?
     private var since = 0.0
-    private var last = 0.0
     private var nav: (origin: CGPoint, start: Double)?
     private var navFired = false
     private var navCount = 0
     private var lastNav = -Double.infinity
     private var scrollPoint: CGPoint?
-    private var velocity = CGPoint.zero
-    private var coastUntil = 0.0
+    private var lastScroll = -Double.infinity
     private var returning = ReturnGesture()
 
     mutating func reset() {
@@ -129,8 +127,6 @@ struct HandInteraction {
 
     mutating func read(_ frame: HandFrame) -> Intent {
         let now = frame.timestamp
-        let dt = max(0.01, min(0.08, now - last))
-        last = now
         let left = frame.pinchRatio(recentPalm: nil)
         let right = frame.middlePinchRatio(recentPalm: nil)
         guard let wrist = frame.points[.wrist] else { return .idle }
@@ -157,8 +153,8 @@ struct HandInteraction {
         let indexClosed = (left ?? 1) <= close && (right ?? 0) > (left ?? 1) + 0.16
             && (middle ?? 1) < 0.02 && (ring ?? 1) < 0.03
         if (indexClosed || middleClosed) && frame.threeFingerNavAnchor == nil && now - lastNav > 0.18 {
+            if indexClosed && now - lastScroll < 0.20 { armed = false }
             scrollPoint = nil
-            coastUntil = 0
             nav = nil
             returning = ReturnGesture()
             guard armed else { return .freeze }
@@ -180,7 +176,6 @@ struct HandInteraction {
         if let center = frame.openHandCenter, frame.threeFingerNavAnchor == nil {
             if now - lastNav > 0.18 { navFired = false }
             scrollPoint = nil
-            coastUntil = 0
             nav = nil
             armed = false
             return .recall(returning.update(center, at: now))
@@ -189,7 +184,6 @@ struct HandInteraction {
         if let anchor = frame.threeFingerNavAnchor {
             armed = false
             scrollPoint = nil
-            coastUntil = 0
             if now - lastNav > 0.115 { nav = nil }
             lastNav = now
             if navFired { return .navigate(nil) }
@@ -212,57 +206,34 @@ struct HandInteraction {
         navFired = false
 
         if let anchor = frame.twoFingerScrollAnchor, (right ?? 1) > close + 0.16,
-           (middle ?? 0) > 0.10 {
-            if scrollPoint != nil && hypot(velocity.x, velocity.y) > 0.08 { armed = false }
+           (middle ?? 0) > 0.10 || now - lastScroll < 0.10 {
             defer { scrollPoint = anchor }
-            guard let old = scrollPoint else {
-                velocity = .zero
-                return .scroll(.zero)
-            }
+            guard let old = scrollPoint else { return .scroll(.zero) }
             let dx = anchor.x - old.x, dy = anchor.y - old.y
-            let alpha = 1 - exp(-dt * 25)
-            velocity.x += alpha * (dx / dt - velocity.x)
-            velocity.y += alpha * (dy / dt - velocity.y)
-            coastUntil = now + 0.24
-            return .scroll(scrollStep(dt))
+            if hypot(dx, dy) > 0.006 { lastScroll = now }
+            return .scroll(CGPoint(x: abs(dx) > 0.005 ? dx : 0, y: abs(dy) > 0.0035 ? dy : 0))
         }
         scrollPoint = nil
-        guard let left, let tip = frame.stableCursorPoint else { return .idle }
-        if left < release || (right ?? 1) < release {
-            coastUntil = 0
-            return .freeze
-        }
-        guard let index = frame.tip, let pip = frame.points[.indexPIP], pip.y - index.y > 0.02 else {
+        guard let tip = frame.tip else { return .idle }
+        if let left, left < release || (right ?? 1) < release { return .freeze }
+        guard let pip = frame.points[.indexPIP], pip.y - tip.y > 0.02 else {
             armed = false
             return .idle
-        }
-        if now < coastUntil && hypot(velocity.x, velocity.y) > 0.09 {
-            let decay = exp(-dt * 14)
-            velocity.x *= decay
-            velocity.y *= decay
-            return .scroll(scrollStep(dt))
         }
         lastAim = now
         armed = true
         return .aim(tip)
     }
 
-    private func scrollStep(_ dt: Double) -> CGPoint {
-        let x = abs(velocity.x), y = abs(velocity.y)
-        return CGPoint(x: x > max(0.09, y * 0.65) ? velocity.x * dt : 0,
-                       y: y > max(0.055, x * 0.5) ? velocity.y * dt : 0)
-    }
 }
 
 @MainActor
 final class DesktopInput {
     let poster: AirInputPosting
-    var useBallisticRelative = true
-    private var x = OneEuroScalarFilter(minCutoff: 2.5, beta: 0.025)
-    private var y = OneEuroScalarFilter(minCutoff: 2.5, beta: 0.025)
+    private var x = OneEuroScalarFilter(minCutoff: 1.7, beta: 0.09)
+    private var y = OneEuroScalarFilter(minCutoff: 1.7, beta: 0.09)
     private var previous: CGPoint?
     private var position = CGPoint.zero
-    private var remainder = CGPoint.zero
     private var held = false
     private var clickCount: Int64 = 1
     private var priorClick = -Double.infinity
@@ -278,44 +249,37 @@ final class DesktopInput {
         held = false
         dragging = false
         previous = nil
-        remainder = .zero
+        x.reset()
+        y.reset()
         priorClick = -.infinity
     }
 
     func send(_ action: HandInteraction.Intent, at time: Double, bounds: CGRect) -> String {
         guard poster.isTrusted else { reset(); return "Permission needed" }
+        defer { refreshReleaseDeadline() }
         let cursor = poster.currentSystemCursor ?? position
         switch action {
-        case .aim(let point), .drag(let point):
-            let drag = action == .drag(point)
-            guard drag == held else { return "" }
-            if drag != dragging { previous = nil }
-            dragging = drag
-            if previous == nil {
-                position = cursor
-                x.reset()
-                y.reset()
-            }
-            let filtered = CGPoint(x: x.filter(point.x * 640, at: time) / 640,
-                                   y: y.filter(point.y * 480, at: time) / 480)
-            defer { previous = filtered }
-            if useBallisticRelative || drag {
-                guard let old = previous else { return "" }
-                let dx = filtered.x - old.x, dy = filtered.y - old.y
-                let magnitude = hypot(dx, dy)
-                guard magnitude > 0.0008 else { return "" }
-                let gain = 0.78 + 1.85 * min(1, magnitude / 0.026)
-                position.x += dx * bounds.width * gain
-                position.y += dy * bounds.height * gain
-            } else {
-                position.x = bounds.minX + (filtered.x - 0.16) * bounds.width / 0.68
-                position.y = bounds.minY + (filtered.y - 0.20) * bounds.height / 0.60
-            }
-            position.x = max(bounds.minX, min(bounds.maxX - 1, position.x))
-            position.y = max(bounds.minY, min(bounds.maxY - 1, position.y))
-            if drag { poster.leftDragged(to: position) }
-            else { poster.moveCursor(to: position) }
-            return drag ? "Drag" : "Move"
+        case .aim(let point):
+            guard !held else { return "" }
+            // Restore the absolute fingertip mapping from 738a38a. A dropped frame
+            // no longer changes the origin or multiplies the next movement.
+            let nx = max(0, min(1, (point.x - 0.14) / 0.72))
+            let ny = max(0, min(1, (point.y - 0.16) / 0.68))
+            let next = CGPoint(x: x.filter(bounds.minX + nx * (bounds.width - 1), at: time),
+                               y: y.filter(bounds.minY + ny * (bounds.height - 1), at: time))
+            if hypot(next.x - cursor.x, next.y - cursor.y) < 2 { return "" }
+            position = next
+            poster.moveCursor(to: position)
+            return "Move"
+        case .drag(let wrist):
+            guard held else { return "" }
+            defer { previous = wrist }
+            guard let previous else { return "" }
+            dragging = true
+            position.x = min(bounds.maxX - 1, max(bounds.minX, position.x + (wrist.x - previous.x) * bounds.width / 0.72))
+            position.y = min(bounds.maxY - 1, max(bounds.minY, position.y + (wrist.y - previous.y) * bounds.height / 0.68))
+            poster.leftDragged(to: position)
+            return "Drag"
         case .press:
             guard !held else { return "" }
             position = cursor
@@ -341,12 +305,8 @@ final class DesktopInput {
             return "Right click"
         case .scroll(let delta):
             previous = nil
-            remainder.x += delta.x * bounds.width * 1.05
-            remainder.y += delta.y * bounds.height * 1.35
-            let dx = Int32(max(-120, min(120, remainder.x)))
-            let dy = Int32(max(-120, min(120, remainder.y)))
-            remainder.x -= remainder.x.rounded(.towardZero)
-            remainder.y -= remainder.y.rounded(.towardZero)
+            let dx = Int32(max(-120, min(120, (delta.x * bounds.width * 1.1).rounded())))
+            let dy = Int32(max(-120, min(120, (delta.y * bounds.height * 1.45).rounded())))
             guard dx != 0 || dy != 0 else { return "" }
             poster.scroll(dx: dx, dy: dy, at: cursor)
             return "Scroll"
@@ -361,7 +321,7 @@ final class DesktopInput {
         }
     }
 
-    func refreshReleaseDeadline() {
+    private func refreshReleaseDeadline() {
         guard held else { return }
         expiry?.cancel()
         expiry = Task { [weak self] in

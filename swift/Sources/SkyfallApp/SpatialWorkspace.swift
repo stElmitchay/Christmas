@@ -45,14 +45,10 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             stopComparison()
         }
     }
-    /// Trackpad-style ballistic relative cursor (smooth precision at low speed, fast travel on flicks).
-    @Published var ballisticCursor = true {
-        didSet { airControl.useBallisticRelative = ballisticCursor }
-    }
     @Published private(set) var minOperatorPalmPx: CGFloat = 68
     @Published private(set) var liveOperatorPalmPx: CGFloat?
     @Published private(set) var ignoredBystanders: Int = 0
-    @Published private(set) var accessibilityGranted: Bool = AXIsProcessTrusted() || CGPreflightPostEventAccess()
+    @Published private(set) var accessibilityGranted: Bool = CGPreflightPostEventAccess()
     @Published private(set) var airSnapshot = AirControlSnapshot()
     let gestureRecorder = GestureDatasetRecorder()
 
@@ -239,7 +235,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func refreshAccessibility() {
-        accessibilityGranted = AXIsProcessTrusted() || CGPreflightPostEventAccess()
+        accessibilityGranted = CGPreflightPostEventAccess()
     }
 
     func requestAccessibilityPermission() {
@@ -978,21 +974,27 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
         func ratio(_ value: CGFloat?) -> String { value.map { String(format: "%.2f", $0) } ?? "—" }
         inputMetrics = "\(rates) · \(Int(age * 1000)) ms · Index \(ratio(left)) · Middle \(ratio(right))"
-        guard age < 0.12 else { clearInput("Stale frame"); return }
+        guard age < 0.18 else { clearInput("Stale frame"); return }
         guard sample.operatorPresent, sample.faceCount <= 1, sample.ignoredBystanderCount == 0,
               sample.foregroundHandCount <= 1, sample.ownerMatch?.matched != false else {
             clearInput("Operator check")
             return
         }
         if preview { compareTrackers(sample) } else if comparisonWorker != nil { stopComparison() }
-        guard sample.foregroundHandCount == 1, sample.points[.wrist] != nil,
-              left != nil || (!interaction.pressed && (sample.twoFingerScrollAnchor != nil || sample.threeFingerNavAnchor != nil)) else {
+        guard sample.foregroundHandCount == 1, sample.tip != nil,
+              !interaction.pressed || (left != nil && sample.points[.wrist] != nil) else {
             inputState = "Tracking gap"
             if time - lastValid > 0.10 { clearInput("Show one hand") }
             return
         }
         lastValid = time
-        let intent = interaction.read(sample)
+        var intent = interaction.read(sample)
+        // A missing secondary joint must not disable the pointer. Clicks still
+        // require the full pose, an open-to-closed transition and a valid wrist.
+        if !cards, !interaction.pressed, let tip = sample.tip,
+           intent == .idle, let pip = sample.points[.indexPIP], tip.y < pip.y {
+            intent = .aim(tip)
+        }
         if case .navigate(.some) = intent, !preview {
             guard time >= shortcutAfter else { return }
             shortcutAfter = time + 0.85
@@ -1043,12 +1045,12 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
         if accessibilityGranted {
             let event = airControl.send(intent, at: time, bounds: CGDisplayBounds(CGMainDisplayID()))
-            airControl.refreshReleaseDeadline()
             if !event.isEmpty && event != "Move" { lastInput = event }
             snap.screenPoint = airControl.poster.currentSystemCursor ?? snap.screenPoint
         } else {
             airControl.reset()
-            inputState = "Accessibility needed"
+            inputState = "Enable Mac Control"
+            snap.lastAction = inputState
         }
         if !foreground {
             if diagnostics { snap.lastAction = inputState + " · " + lastInput }

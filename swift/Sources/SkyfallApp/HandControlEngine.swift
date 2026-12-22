@@ -97,7 +97,7 @@ final class SystemAirInputPoster: AirInputPosting {
     private let source = CGEventSource(stateID: .combinedSessionState)
 
     var isTrusted: Bool {
-        AXIsProcessTrusted() || CGPreflightPostEventAccess()
+        CGPreflightPostEventAccess()
     }
 
     var currentSystemCursor: CGPoint? {

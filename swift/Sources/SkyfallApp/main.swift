@@ -24,6 +24,12 @@ import SkyfallSession
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 
+// Run from the signed app bundle via Launch Services. No camera or events.
+if arguments == ["--air-input-status"] {
+    print(CGPreflightPostEventAccess() ? "Event posting allowed" : "Event posting needs permission")
+    exit(0)
+}
+
 var demoMode = false
 var focusTest = false
 var snapshotsRequested = false

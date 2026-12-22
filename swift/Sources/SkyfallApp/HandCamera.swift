@@ -53,21 +53,6 @@ struct HandFrame: Sendable {
 
     var tip: CGPoint? { points[.indexTip] }
 
-    /// Stabilized cursor anchor: blends index/middle knuckles with fingertip so
-    /// Vision fingertip noise and pinch closure do not shake the macOS cursor.
-    var stableCursorPoint: CGPoint? {
-        if let iMCP = points[.indexMCP], let mMCP = points[.middleMCP], let tip = points[.indexTip] {
-            return CGPoint(
-                x: iMCP.x * 0.48 + mMCP.x * 0.32 + tip.x * 0.20,
-                y: iMCP.y * 0.48 + mMCP.y * 0.32 + tip.y * 0.20
-            )
-        }
-        if let iMCP = points[.indexMCP], let tip = points[.indexTip] {
-            return CGPoint(x: iMCP.x * 0.70 + tip.x * 0.30, y: iMCP.y * 0.70 + tip.y * 0.30)
-        }
-        return points[.indexTip]
-    }
-
     var palmScale: CGFloat? {
         Self.computePalmScale(points: points, width: CGFloat(image.width), height: CGFloat(image.height))
     }
@@ -150,7 +135,6 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private let hands = VNDetectHumanHandPoseRequest()
     private let faces = VNDetectFaceRectanglesRequest()
     private let bodyPoses = VNDetectHumanBodyPoseRequest()
-    private var lastFrame = 0.0
     private var lastPresenceCheck = 0.0
     private var lastBodyCheck = 0.0
     private var cachedFacePresent = false
@@ -201,8 +185,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 link.automaticallyAdjustsVideoMirroring = false
                 link.isVideoMirrored = false
             }
-            // Detect up to 4 hands so distant bystanders never shadow the desk operator
-            self.hands.maximumHandCount = 4
+            // Two detections are enough to reject ambiguous hand input
+            self.hands.maximumHandCount = 2
             self.deliver = receive
             self.session.startRunning()
             if !self.session.isRunning { Task { @MainActor in receive(nil) } }
@@ -221,9 +205,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard let deliver, now - lastFrame >= 0.032,
+        guard let deliver,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
-        lastFrame = now
         let mirrored = CIImage(cvPixelBuffer: buffer).oriented(.upMirrored)
         guard let image = context.createCGImage(mirrored, from: mirrored.extent) else { return }
 

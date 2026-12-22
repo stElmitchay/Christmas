@@ -145,7 +145,7 @@ struct WorkspaceView: View {
                         .help("Covers screen after 5s away and reveals automatically when you sit back down (or OS Locks in Desk settings).")
                     Toggle("Air Control", isOn: $workspace.airControlEnabled)
                         .toggleStyle(.switch).tint(.teal)
-                        .help("Ballistic trackpad cursor, debounced click/drag, 2-finger scroll & three-finger swipes inside ANY app.")
+                        .help("Direct fingertip cursor, click/drag, 2-finger scroll & three-finger swipes inside ANY app.")
                 }
             }
         }
@@ -294,7 +294,7 @@ struct WorkspaceView: View {
         if workspace.page == .train {
             return "Record anonymized 30×69 hand landmark windows (zero video saved), then train BiGRU/LSTM/TCN locally with PyTorch."
         }
-        return "In any app: point (ballistic trackpad) · pinch to click · thumb + middle to right-click · 2 fingers scroll · 3 swipe · open palm returns."
+        return "In any app: point · pinch to click · thumb + middle to right-click · 2 fingers scroll · 3 swipe · open palm returns."
     }
 
     private var backdrop: some View {
@@ -715,8 +715,7 @@ private struct TrainSceneView: View {
                 Spacer()
                 Toggle("Beep cues", isOn: $recorder.soundCues)
                     .toggleStyle(.switch).controlSize(.mini).tint(.teal)
-                Toggle("Trackpad ballistic", isOn: $workspace.ballisticCursor)
-                    .toggleStyle(.switch).controlSize(.mini).tint(.teal)
+                Text("Direct pointer").font(.caption.monospaced()).foregroundStyle(frost)
             }
 
             HStack(spacing: 12) {

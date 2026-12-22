@@ -27,11 +27,11 @@ Air Control uses Apple Vision hand landmarks directly in Swift. It runs without 
 
 | Action | Movement |
 | --- | --- |
-| Move | Point with your index finger, keeping thumb apart. Lower your hand to reposition. |
+| Move | Point with your index finger, keeping thumb apart. Your fingertip maps directly to the main display. |
 | Click or activate a window | Point, pinch thumb and index together, then separate. An inactive window may consume the first click. |
 | Drag | Hold the pinch and move your hand. Release to drop. |
 | Right-click | After pointing, touch thumb to middle fingertip with index extended. |
-| Scroll | Raise index and middle fingers, curl the others, then move up/down or sideways. Keep thumb clear. |
+| Scroll | Keep index and middle fingers close together and upright, curl the others, then move up/down or sideways. Keep thumb clear. |
 | Change desktop | Raise three fingers, curl the little finger and swipe horizontally. Alternatively pinch the floating bar’s chevrons. macOS Control–Arrow shortcuts must be enabled. |
 | Mission Control / App Exposé | Swipe three fingers up / down outside Christmas. |
 | Return to Christmas | Hold a spread palm steady for about 0.7 seconds. |
