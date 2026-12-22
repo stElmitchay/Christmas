@@ -281,78 +281,145 @@ do {
           "Scene 4: Repeat signal denied after auto-disarm")
 }
 
-// 8. Scene 3 · System-wide Air Control (move, click, double-click, drag, right-click, 2-finger scroll)
+// 8. Scene 3 · Desk-Proximity Operator Gate, Ballistic Air Control, 3-Finger Spaces & 30x69 Extractor
 do {
+    // 8a. Desk-proximity filter blocks distant bystander hands
+    let filter = OperatorProximityFilter(minPalmPx: 68)
+    let distantBystander = OperatorProximityFilter.Candidate(points: [.indexTip: CGPoint(x: 0.4, y: 0.3)], palmPx: 40, centerY: 0.3)
+    let deskOperator = OperatorProximityFilter.Candidate(points: [.indexTip: CGPoint(x: 0.5, y: 0.6)], palmPx: 112, centerY: 0.6)
+    let onlyFar = filter.selectOperator(from: [distantBystander])
+    check(onlyFar.points.isEmpty && onlyFar.ignoredCount == 1 && onlyFar.foregroundCount == 0,
+          "Scene 3: Desk-proximity gate blocks distant bystander hand (40px < 68px)")
+    let mixed = filter.selectOperator(from: [distantBystander, deskOperator])
+    check(mixed.operatorPalmPx == 112 && mixed.ignoredCount == 1 && mixed.foregroundCount == 1,
+          "Scene 3: Desk-proximity gate locks onto foreground operator (112px) and ignores bystander")
+
+    // 8b. Ballistic relative cursor, micro-noise rejection, 2-frame debounced click, double-click, drag, right-click, 2-finger scroll & 3-finger Spaces
     final class RecordingPoster: AirInputPosting {
         var isTrusted: Bool = true
+        var currentSystemCursor: CGPoint? = CGPoint(x: 720, y: 450)
         var moves: [CGPoint] = []
         var downs: [(CGPoint, Int64)] = []
         var drags: [CGPoint] = []
         var ups: [(CGPoint, Int64)] = []
         var rightClicks: [CGPoint] = []
         var scrolls: [(Int32, Int32)] = []
+        var shortcuts: [MacShortcutAction] = []
 
-        func moveCursor(to point: CGPoint) { moves.append(point) }
+        func moveCursor(to point: CGPoint) { moves.append(point); currentSystemCursor = point }
         func leftDown(at point: CGPoint, clickCount: Int64) { downs.append((point, clickCount)) }
         func leftDragged(to point: CGPoint) { drags.append(point) }
         func leftUp(at point: CGPoint, clickCount: Int64) { ups.append((point, clickCount)) }
         func rightClick(at point: CGPoint) { rightClicks.append(point) }
         func scroll(dx: Int32, dy: Int32, at point: CGPoint) { scrolls.append((dx, dy)) }
+        func postShortcut(_ action: MacShortcutAction) { shortcuts.append(action) }
     }
 
     let poster = RecordingPoster()
     let engine = HandControlEngine(poster: poster)
     let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
 
-    // Move cursor & verify micro-jitter deadzone holds steady
-    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.52), pinchRatio: 0.7, middlePinchRatio: 0.8,
-                       scrollAnchor: nil, time: 1.0, screenBounds: screen, postSystemEvents: true)
-    let anchorPt = poster.moves.last ?? .zero
-    _ = engine.process(tip: CGPoint(x: 0.501, y: 0.521), pinchRatio: 0.7, middlePinchRatio: 0.8,
+    // Seed from system cursor & verify tiny landmark jitter produces zero cursor drift
+    _ = engine.process(tip: CGPoint(x: 0.50, y: 0.50), pinchRatio: 0.7, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.00, screenBounds: screen, postSystemEvents: true)
+    let seededPt = poster.moves.last ?? .zero
+    _ = engine.process(tip: CGPoint(x: 0.5008, y: 0.5008), pinchRatio: 0.7, middlePinchRatio: 0.8,
                        scrollAnchor: nil, time: 1.033, screenBounds: screen, postSystemEvents: true)
     let afterJitter = poster.moves.last ?? .zero
-    check(abs(anchorPt.x - 720) < 1 && abs(afterJitter.x - anchorPt.x) < 0.01 && abs(afterJitter.y - anchorPt.y) < 0.01,
-          "Scene 3: Air Control maps hand point cleanly and suppresses micro-jitter in deadzone")
+    check(abs(seededPt.x - 720) < 1 && abs(afterJitter.x - seededPt.x) < 0.01 && abs(afterJitter.y - seededPt.y) < 0.01,
+          "Scene 3: Ballistic cursor seeds at system cursor and eliminates micro-jitter")
 
-    // Quick pinch -> click + release
-    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.30, middlePinchRatio: 0.8,
-                       scrollAnchor: nil, time: 1.05, screenBounds: screen, postSystemEvents: true)
-    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.65, middlePinchRatio: 0.8,
-                       scrollAnchor: nil, time: 1.15, screenBounds: screen, postSystemEvents: true)
+    // Deliberate movement translates smoothly
+    _ = engine.process(tip: CGPoint(x: 0.56, y: 0.50), pinchRatio: 0.7, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.066, screenBounds: screen, postSystemEvents: true)
+    check((poster.moves.last?.x ?? 0) > 725,
+          "Scene 3: Deliberate hand movement drives ballistic relative cursor smoothly")
+
+    // Single-frame pinch glitch does NOT fire click (2-frame debounce)
+    _ = engine.process(tip: CGPoint(x: 0.56, y: 0.50), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.20, screenBounds: screen, postSystemEvents: true)
+    check(poster.downs.isEmpty,
+          "Scene 3: Single-frame pinch dip does not misfire click (debounce active)")
+
+    // Sustained 2-frame pinch (>=45ms) fires leftMouseDown + leftMouseUp
+    _ = engine.process(tip: CGPoint(x: 0.56, y: 0.50), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.26, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.56, y: 0.50), pinchRatio: 0.65, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.32, screenBounds: screen, postSystemEvents: true)
     check(poster.downs.count == 1 && poster.downs[0].1 == 1 && poster.ups.count == 1,
-          "Scene 3: Quick pinch posts leftMouseDown + leftMouseUp click")
+          "Scene 3: Debounced pinch posts leftMouseDown + leftMouseUp click")
 
     // Second quick pinch within 0.45s -> double-click
-    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.30, middlePinchRatio: 0.8,
-                       scrollAnchor: nil, time: 1.30, screenBounds: screen, postSystemEvents: true)
-    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.65, middlePinchRatio: 0.8,
-                       scrollAnchor: nil, time: 1.38, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.56, y: 0.50), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.44, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.56, y: 0.50), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.50, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.56, y: 0.50), pinchRatio: 0.65, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.56, screenBounds: screen, postSystemEvents: true)
     check(poster.downs.count == 2 && poster.downs[1].1 == 2,
           "Scene 3: Rapid second pinch posts double-click (clickCount=2)")
 
     // Hold pinch and move -> drag
-    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.30, middlePinchRatio: 0.8,
-                       scrollAnchor: nil, time: 2.0, screenBounds: screen, postSystemEvents: true)
-    _ = engine.process(tip: CGPoint(x: 0.65, y: 0.55), pinchRatio: 0.30, middlePinchRatio: 0.8,
-                       scrollAnchor: nil, time: 2.35, screenBounds: screen, postSystemEvents: true)
-    _ = engine.process(tip: CGPoint(x: 0.65, y: 0.55), pinchRatio: 0.65, middlePinchRatio: 0.8,
-                       scrollAnchor: nil, time: 2.45, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.56, y: 0.50), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 2.00, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.56, y: 0.50), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 2.06, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.66, y: 0.55), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 2.42, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.66, y: 0.55), pinchRatio: 0.65, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 2.50, screenBounds: screen, postSystemEvents: true)
     check(!poster.drags.isEmpty && poster.ups.count == 3,
           "Scene 3: Pinch-and-hold movement posts leftMouseDragged and releases on open")
 
     // Thumb + middle pinch -> right-click
-    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.65, middlePinchRatio: 0.25,
-                       scrollAnchor: nil, time: 3.0, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.66, y: 0.55), pinchRatio: 0.65, middlePinchRatio: 0.25,
+                       scrollAnchor: nil, time: 3.10, screenBounds: screen, postSystemEvents: true)
     check(poster.rightClicks.count == 1,
           "Scene 3: Thumb + middle pinch posts right-click")
 
     // Two-finger vertical move -> smooth pixel scroll
     _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.70, middlePinchRatio: 0.70,
-                       scrollAnchor: CGPoint(x: 0.5, y: 0.5), time: 4.0, screenBounds: screen, postSystemEvents: true)
+                       scrollAnchor: CGPoint(x: 0.5, y: 0.5), time: 4.00, screenBounds: screen, postSystemEvents: true)
     _ = engine.process(tip: CGPoint(x: 0.5, y: 0.42), pinchRatio: 0.70, middlePinchRatio: 0.70,
                        scrollAnchor: CGPoint(x: 0.5, y: 0.42), time: 4.06, screenBounds: screen, postSystemEvents: true)
     check(poster.scrolls.count == 1 && poster.scrolls[0].1 < 0,
           "Scene 3: Two-finger vertical motion posts smooth pixel scroll events")
+
+    // Three-finger swipes -> Desktop Right & Mission Control
+    _ = engine.process(tip: CGPoint(x: 0.65, y: 0.5), pinchRatio: 0.75, middlePinchRatio: 0.75,
+                       scrollAnchor: nil, threeFingerAnchor: CGPoint(x: 0.65, y: 0.5),
+                       time: 5.00, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.45, y: 0.5), pinchRatio: 0.75, middlePinchRatio: 0.75,
+                       scrollAnchor: nil, threeFingerAnchor: CGPoint(x: 0.45, y: 0.5),
+                       time: 5.15, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.65), pinchRatio: 0.75, middlePinchRatio: 0.75,
+                       scrollAnchor: nil, threeFingerAnchor: CGPoint(x: 0.5, y: 0.65),
+                       time: 6.10, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.45), pinchRatio: 0.75, middlePinchRatio: 0.75,
+                       scrollAnchor: nil, threeFingerAnchor: CGPoint(x: 0.5, y: 0.45),
+                       time: 6.25, screenBounds: screen, postSystemEvents: true)
+    check(poster.shortcuts == [.desktopRight, .missionControl],
+          "Scene 3: 3-finger swipes dispatch Desktop Right and Mission Control shortcuts")
+
+    // 8c. Task 05 30x69 wrist-centered feature extractor
+    var extractor = GestureFeatureExtractor()
+    let sampleJoints: [HandFrame.Joint: CGPoint] = [
+        .wrist: CGPoint(x: 0.50, y: 0.70),
+        .middleMCP: CGPoint(x: 0.50, y: 0.50),
+        .thumbTip: CGPoint(x: 0.44, y: 0.46),
+        .indexTip: CGPoint(x: 0.46, y: 0.44)
+    ]
+    var latestWindow: [[Double]]?
+    for step in 0..<30 {
+        latestWindow = extractor.push(
+            points: sampleJoints, palmScalePx: 96, imageWidth: 640, imageHeight: 480,
+            timestamp: 10.0 + Double(step) * 0.033
+        )
+    }
+    let validShape = (latestWindow?.count == 30) && (latestWindow?.allSatisfy { $0.count == 69 && $0.allSatisfy(\.isFinite) } == true)
+    let wristCentered = (latestWindow?.last?[0] == 0.0 && latestWindow?.last?[1] == 0.0 && latestWindow?.last?[2] == 1.0)
+    check(validShape && wristCentered,
+          "Task 05: GestureFeatureExtractor emits valid wrist-centered 30x69 finite windows")
 }
 
 print("==> Summary: \(passed) passed, \(failed) failed")
@@ -368,7 +435,9 @@ swiftc -swift-version 6 \
     "$src/ChristmasPolicy.swift" \
     "$src/OfficeIntelligence.swift" \
     "$src/CrossRoomControl.swift" \
+    "$src/HandCamera.swift" \
     "$src/HandControlEngine.swift" \
+    "$src/GestureRecorder.swift" \
     "$tmp/main.swift" \
     -o "$tmp/verify_replay"
 

@@ -43,7 +43,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published var pinchToOpen = true {
         didSet { pinch = PinchSelector() }
     }
-    /// Always on by default: controls real macOS cursor, click, drag & 2-finger scroll in ANY app.
+    /// Always on by default: controls real macOS cursor, click, drag, 2-finger scroll & 3-finger Spaces in ANY app.
     @Published var airControlEnabled = true {
         didSet {
             if !airControlEnabled {
@@ -52,9 +52,17 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             }
         }
     }
+    /// Trackpad-style ballistic relative cursor (smooth precision at low speed, fast travel on flicks).
+    @Published var ballisticCursor = true {
+        didSet { airControl.useBallisticRelative = ballisticCursor }
+    }
+    @Published private(set) var minOperatorPalmPx: CGFloat = 68
+    @Published private(set) var liveOperatorPalmPx: CGFloat?
+    @Published private(set) var ignoredBystanders: Int = 0
     @Published private(set) var accessibilityGranted: Bool = AXIsProcessTrusted() || CGPreflightPostEventAccess()
     @Published private(set) var airSnapshot = AirControlSnapshot()
     @Published private(set) var currentPinchRatio: CGFloat?
+    let gestureRecorder = GestureDatasetRecorder()
     @Published private(set) var opening = false
     @Published private(set) var result: String?
     @Published private(set) var page = WorkspacePage.apps
@@ -113,6 +121,26 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private func nextManualSequence() -> UInt64 {
         manualSequence += 1
         return manualSequence
+    }
+
+    func calibrateDeskDistance() {
+        guard let palm = liveOperatorPalmPx, palm >= 50 else {
+            result = "Hold your hand at normal desk distance first, then click Calibrate"
+            return
+        }
+        let threshold = max(55, min(145, (palm * 0.68).rounded()))
+        minOperatorPalmPx = threshold
+        camera.setMinOperatorPalmPx(threshold)
+        result = "Desk distance calibrated (min palm \(Int(threshold)) px · distant bystanders ignored)"
+    }
+
+    func runMacShortcut(_ action: MacShortcutAction) {
+        guard accessibilityGranted else {
+            requestAccessibilityPermission()
+            return
+        }
+        airControl.poster.postShortcut(action)
+        result = "Sent \(action.rawValue)"
     }
 
     func refreshAccessibility() {
@@ -257,6 +285,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         roomTask = nil
         crossRoomRunning = false
         armedUntil = nil
+        gestureRecorder.stop()
         speaker.stop()
         stop(userInitiated: true)
         interruptAssistant()
@@ -610,7 +639,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         case .desk: app.tool.rawValue
         case .audio: app.audio.title
         case .work: app.workURL.deletingPathExtension().lastPathComponent
-        case .apps, .office, .room: app.rawValue
+        case .apps, .office, .room, .train: app.rawValue
         }
     }
 
@@ -671,6 +700,11 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             refreshAccessibility()
         }
         frame = sample
+        liveOperatorPalmPx = sample.operatorPalmPx
+        ignoredBystanders = sample.ignoredBystanderCount
+        if gestureRecorder.recording {
+            gestureRecorder.observe(sample)
+        }
 
         if let scale = sample.palmScale { palm = (scale, sample.timestamp) }
         if let palm, sample.timestamp - palm.time > 0.9 { self.palm = nil }
@@ -678,12 +712,13 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         let ratio = sample.pinchRatio(recentPalm: palm?.scale)
         let middleRatio = sample.middlePinchRatio(recentPalm: palm?.scale)
         let scrollAnchor = sample.twoFingerScrollAnchor
+        let threeFingerAnchor = sample.threeFingerNavAnchor
         currentPinchRatio = ratio
 
         let screenBounds = CGDisplayBounds(CGMainDisplayID())
         let isForeground = (window?.isKeyWindow == true && NSApp.isActive)
 
-        // OUTSIDE CHRISTMAS WINDOW: Full system-wide Air Control (cursor, click, double-click, drag, right-click, 2-finger scroll)
+        // OUTSIDE CHRISTMAS WINDOW: Full system-wide Air Control (ballistic cursor, click, drag, 2-finger scroll, 3-finger Spaces)
         guard isForeground else {
             guard airControlEnabled, !veil.active else {
                 airOverlay.hide()
@@ -710,6 +745,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 pinchRatio: ratio,
                 middlePinchRatio: middleRatio,
                 scrollAnchor: scrollAnchor,
+                threeFingerAnchor: threeFingerAnchor,
                 time: sample.timestamp,
                 screenBounds: screenBounds,
                 postSystemEvents: postEvents
@@ -724,8 +760,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         airOverlay.hide()
         guard sample.timestamp >= inputAfter else { return }
 
-        // Open-hand sideways swipe switches pages
-        if swipe.accept(center: sample.openHandCenter, time: sample.timestamp) {
+        // Do not accidentally switch pages while recording a gesture training clip
+        if !gestureRecorder.recording, swipe.accept(center: sample.openHandCenter, time: sample.timestamp) {
             let pages = WorkspacePage.allCases
             let index = pages.firstIndex(of: page) ?? 0
             switchPage(pages[(index + swipe.direction + pages.count) % pages.count])
@@ -746,22 +782,31 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             hover = pinch.locked ?? target
             if let app = pinch.locked {
                 status = "Pinching " + label(app)
+            } else if sample.ignoredBystanderCount > 0 && sample.tip == nil {
+                status = "Distant hand ignored (\(sample.ignoredBystanderCount)) · come closer"
             } else if ratio == nil {
                 status = "Show your hand · point & pinch"
             } else if let target {
                 status = "Pinch to open " + label(target)
+            } else if threeFingerAnchor != nil {
+                status = "3-finger Spaces ready (switch to any app)"
             } else if scrollAnchor != nil {
                 status = "2-finger scroll ready (switch to any app)"
             } else {
                 status = "Point at a card or switch apps for Air Control"
             }
+        } else if page == .train {
+            hover = nil
+            status = gestureRecorder.recording
+                ? "Recording \(gestureRecorder.activeLabel.displayName)…"
+                : (sample.operatorPalmPx.map { "Desk palm: \(Int($0)) px (gate ≥\(Int(minOperatorPalmPx)) px)" } ?? "Show foreground hand to calibrate or record")
         } else {
-            // On Office / Room tabs, Air Control can still drive cursor & clicks inside the window!
             let snap = airControl.process(
                 tip: sample.stableCursorPoint,
                 pinchRatio: ratio,
                 middlePinchRatio: middleRatio,
                 scrollAnchor: scrollAnchor,
+                threeFingerAnchor: threeFingerAnchor,
                 time: sample.timestamp,
                 screenBounds: screenBounds,
                 postSystemEvents: airControlEnabled && accessibilityGranted

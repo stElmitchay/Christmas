@@ -8,6 +8,29 @@ struct HandFrame: Sendable {
     let image: CGImage
     let points: [Joint: CGPoint]
     let timestamp: Double
+    /// Apparent palm length in camera pixels for the accepted foreground operator hand.
+    let operatorPalmPx: CGFloat?
+    /// Number of hands inside the desk-proximity gate.
+    let foregroundHandCount: Int
+    /// Number of distant/background hands rejected by the proximity gate.
+    let ignoredBystanderCount: Int
+
+    init(
+        image: CGImage,
+        points: [Joint: CGPoint],
+        timestamp: Double,
+        operatorPalmPx: CGFloat? = nil,
+        foregroundHandCount: Int = 0,
+        ignoredBystanderCount: Int = 0
+    ) {
+        self.image = image
+        self.points = points
+        self.timestamp = timestamp
+        self.operatorPalmPx = operatorPalmPx
+        self.foregroundHandCount = foregroundHandCount
+        self.ignoredBystanderCount = ignoredBystanderCount
+    }
+
     var tip: CGPoint? { points[.indexTip] }
 
     /// Stabilized cursor anchor: blends index/middle knuckles with fingertip so
@@ -15,28 +38,35 @@ struct HandFrame: Sendable {
     var stableCursorPoint: CGPoint? {
         if let iMCP = points[.indexMCP], let mMCP = points[.middleMCP], let tip = points[.indexTip] {
             return CGPoint(
-                x: iMCP.x * 0.45 + mMCP.x * 0.30 + tip.x * 0.25,
-                y: iMCP.y * 0.45 + mMCP.y * 0.30 + tip.y * 0.25
+                x: iMCP.x * 0.48 + mMCP.x * 0.32 + tip.x * 0.20,
+                y: iMCP.y * 0.48 + mMCP.y * 0.32 + tip.y * 0.20
             )
         }
         if let iMCP = points[.indexMCP], let tip = points[.indexTip] {
-            return CGPoint(x: iMCP.x * 0.65 + tip.x * 0.35, y: iMCP.y * 0.65 + tip.y * 0.35)
+            return CGPoint(x: iMCP.x * 0.70 + tip.x * 0.30, y: iMCP.y * 0.70 + tip.y * 0.30)
         }
         return points[.indexTip]
     }
 
     var palmScale: CGFloat? {
+        Self.computePalmScale(points: points, width: CGFloat(image.width), height: CGFloat(image.height))
+    }
+
+    static func computePalmScale(points: [Joint: CGPoint], width: CGFloat, height: CGFloat) -> CGFloat? {
+        func dist(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            hypot((a.x - b.x) * width, (a.y - b.y) * height)
+        }
         if let wrist = points[.wrist], let knuckle = points[.middleMCP] {
-            let length = distance(wrist, knuckle)
-            if length > 24 { return length }
+            let length = dist(wrist, knuckle)
+            if length > 20 { return length }
         }
         if let base = points[.indexMCP], let middle = points[.indexPIP] {
-            let segment = distance(base, middle)
-            if segment >= 12 { return segment * 2.3 }
+            let segment = dist(base, middle)
+            if segment >= 10 { return segment * 2.3 }
         }
         if let base = points[.middleMCP], let middle = points[.middlePIP] {
-            let segment = distance(base, middle)
-            if segment >= 12 { return segment * 2.1 }
+            let segment = dist(base, middle)
+            if segment >= 10 { return segment * 2.1 }
         }
         return nil
     }
@@ -72,10 +102,72 @@ struct HandFrame: Sendable {
             littleCurled = true
         }
         guard indexUp, middleUp, ringCurled, littleCurled else { return nil }
-        // Fingers relatively close together (peace/scroll gesture)
         let fingerGap = hypot(iTip.x - mTip.x, iTip.y - mTip.y)
         guard fingerGap < 0.14 else { return nil }
         return CGPoint(x: (iTip.x + mTip.x) * 0.5, y: (iTip.y + mTip.y) * 0.5)
+    }
+
+    /// Three-finger Space/Mission Control pose: index + middle + ring extended upward, pinky curled.
+    var threeFingerNavAnchor: CGPoint? {
+        guard let iTip = points[.indexTip], let iPIP = points[.indexPIP],
+              let mTip = points[.middleTip], let mPIP = points[.middlePIP],
+              let rTip = points[.ringTip], let rPIP = points[.ringPIP],
+              let lTip = points[.littleTip], let lPIP = points[.littlePIP] else { return nil }
+        let indexUp = (iPIP.y - iTip.y) > 0.038
+        let middleUp = (mPIP.y - mTip.y) > 0.038
+        let ringUp = (rPIP.y - rTip.y) > 0.032
+        let littleCurled = lTip.y >= lPIP.y - 0.008
+        guard indexUp, middleUp, ringUp, littleCurled else { return nil }
+        return CGPoint(x: (iTip.x + mTip.x + rTip.x) / 3.0, y: (iTip.y + mTip.y + rTip.y) / 3.0)
+    }
+}
+
+/// Desk-proximity filter: rejects distant/background hands so bystanders across the room
+/// cannot hijack Mac controls. Selects only the closest foreground operator hand.
+struct OperatorProximityFilter: Sendable {
+    /// Minimum apparent palm length (pixels on 640x480) to count as the seated desk operator.
+    /// Typical seated desk distance (0.5-0.8m) produces ~85-160 px; bystanders >1.5m away are <52 px.
+    var minPalmPx: CGFloat
+
+    init(minPalmPx: CGFloat = 68) {
+        self.minPalmPx = minPalmPx
+    }
+
+    struct Candidate: Sendable {
+        let points: [HandFrame.Joint: CGPoint]
+        let palmPx: CGFloat
+        let centerY: CGFloat
+    }
+
+    struct Selection: Sendable {
+        let points: [HandFrame.Joint: CGPoint]
+        let operatorPalmPx: CGFloat?
+        let foregroundCount: Int
+        let ignoredCount: Int
+    }
+
+    func selectOperator(from candidates: [Candidate]) -> Selection {
+        var foreground: [Candidate] = []
+        var ignored = 0
+        for candidate in candidates {
+            // Reject small/distant hands and high-frame far background hands
+            let tooSmall = candidate.palmPx < minPalmPx
+            let farUpperBackground = candidate.centerY < 0.14 && candidate.palmPx < (minPalmPx * 1.25)
+            if tooSmall || farUpperBackground {
+                ignored += 1
+            } else {
+                foreground.append(candidate)
+            }
+        }
+        guard let closest = foreground.max(by: { $0.palmPx < $1.palmPx }) else {
+            return Selection(points: [:], operatorPalmPx: nil, foregroundCount: 0, ignoredCount: ignored)
+        }
+        return Selection(
+            points: closest.points,
+            operatorPalmPx: closest.palmPx,
+            foregroundCount: foreground.count,
+            ignoredCount: ignored
+        )
     }
 }
 
@@ -87,6 +179,13 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private let hands = VNDetectHumanHandPoseRequest()
     private var lastFrame = 0.0
     private var deliver: (@MainActor @Sendable (HandFrame?) -> Void)?
+    private var proximityFilter = OperatorProximityFilter(minPalmPx: 68)
+
+    func setMinOperatorPalmPx(_ px: CGFloat) {
+        queue.async {
+            self.proximityFilter.minPalmPx = max(44, min(160, px))
+        }
+    }
 
     func start(_ receive: @escaping @MainActor @Sendable (HandFrame?) -> Void) {
         queue.async {
@@ -115,7 +214,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 link.automaticallyAdjustsVideoMirroring = false
                 link.isVideoMirrored = false
             }
-            self.hands.maximumHandCount = 1
+            // Detect up to 4 hands so distant bystanders never shadow the desk operator
+            self.hands.maximumHandCount = 4
             self.deliver = receive
             self.session.startRunning()
             if !self.session.isRunning { Task { @MainActor in receive(nil) } }
@@ -134,22 +234,39 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         let now = ProcessInfo.processInfo.systemUptime
-        // ~30 FPS for responsive cursor & gesture tracking
         guard let deliver, now - lastFrame >= 0.032,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
         lastFrame = now
         let mirrored = CIImage(cvPixelBuffer: buffer).oriented(.upMirrored)
         guard let image = context.createCGImage(mirrored, from: mirrored.extent) else { return }
-        var points: [HandFrame.Joint: CGPoint] = [:]
+
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        var candidates: [OperatorProximityFilter.Candidate] = []
         let handler = VNImageRequestHandler(cgImage: image)
-        if (try? handler.perform([hands])) != nil,
-           let joints = try? hands.results?.first?.recognizedPoints(.all) {
-            for (key, joint) in joints where joint.confidence >= 0.35 &&
-                (0...1).contains(joint.x) && (0...1).contains(joint.y) {
-                points[key] = CGPoint(x: joint.x, y: 1 - joint.y)
+        if (try? handler.perform([hands])) != nil, let observations = hands.results {
+            for obs in observations {
+                guard let joints = try? obs.recognizedPoints(.all) else { continue }
+                var pts: [HandFrame.Joint: CGPoint] = [:]
+                for (key, joint) in joints where joint.confidence >= 0.35 &&
+                    (0...1).contains(joint.x) && (0...1).contains(joint.y) {
+                    pts[key] = CGPoint(x: joint.x, y: 1 - joint.y)
+                }
+                guard let palm = HandFrame.computePalmScale(points: pts, width: width, height: height) else { continue }
+                let centerY = pts[.middleMCP]?.y ?? pts[.wrist]?.y ?? pts[.indexTip]?.y ?? 0.5
+                candidates.append(.init(points: pts, palmPx: palm, centerY: centerY))
             }
         }
-        let frame = HandFrame(image: image, points: points, timestamp: now)
+
+        let selected = proximityFilter.selectOperator(from: candidates)
+        let frame = HandFrame(
+            image: image,
+            points: selected.points,
+            timestamp: now,
+            operatorPalmPx: selected.operatorPalmPx,
+            foregroundHandCount: selected.foregroundCount,
+            ignoredBystanderCount: selected.ignoredCount
+        )
         Task { @MainActor in deliver(frame) }
     }
 }

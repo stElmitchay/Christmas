@@ -91,9 +91,17 @@ struct WorkspaceView: View {
                             Spacer(minLength: 6)
                             tabBar.padding(.bottom, 12)
                         }
-                    } else {
+                    } else if workspace.page == .room {
                         VStack(spacing: 0) {
                             RoomSceneView(workspace: workspace)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 14)
+                            Spacer(minLength: 6)
+                            tabBar.padding(.bottom, 12)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            TrainSceneView(workspace: workspace, recorder: workspace.gestureRecorder)
                                 .padding(.horizontal, 16)
                                 .padding(.top, 14)
                             Spacer(minLength: 6)
@@ -118,10 +126,15 @@ struct WorkspaceView: View {
                     Text(hint).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    if workspace.ignoredBystanders > 0 {
+                        Label("\(workspace.ignoredBystanders) far hand ignored", systemImage: "person.slash.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
                     Toggle("Air Control", isOn: $workspace.airControlEnabled)
                         .toggleStyle(.switch).tint(.teal)
-                        .help("Move the Mac cursor, pinch to click/drag, 2 fingers to scroll, and thumb+middle to right-click inside ANY app.")
+                        .help("Ballistic trackpad cursor, debounced click/drag, 2-finger scroll & 3-finger Spaces inside ANY app.")
                     if workspace.page.isCardGrid {
                         Toggle("Pinch to open", isOn: $workspace.pinchToOpen)
                             .toggleStyle(.switch).tint(.teal)
@@ -138,6 +151,7 @@ struct WorkspaceView: View {
         switch workspace.page {
         case .office: "Office intelligence · anonymous tracking & walk-up briefing"
         case .room: "Cross-room signal · armed presets & stretch rejection"
+        case .train: "Gesture lab · desk proximity calibration, Spaces & 30×69 landmark recorder"
         default: "Pinch any card to open · switch apps for system-wide Air Control"
         }
     }
@@ -229,7 +243,10 @@ struct WorkspaceView: View {
         if workspace.page == .room {
             return "Arm locally before triggering. Ordinary stretches and cropped frames are ignored; external devices stay simulated."
         }
-        return "In any other app: point to move cursor · pinch to click/drag · 2 fingers to scroll · thumb+middle right-click · hold open hand to return."
+        if workspace.page == .train {
+            return "Record anonymized 30×69 hand landmark windows (zero video saved), then train BiGRU/LSTM/TCN locally with PyTorch."
+        }
+        return "In any app: point (ballistic trackpad) · pinch click/drag · 2-finger scroll · 3-finger swipe Spaces/Mission Control · open hand home."
     }
 
     private var backdrop: some View {
@@ -299,7 +316,7 @@ struct WorkspaceView: View {
             if !active { workspace.switchPage(page) }
         } label: {
             Label(page.rawValue, systemImage: page.symbol).font(.caption.bold())
-                .padding(.horizontal, 12).padding(.vertical, 6)
+                .padding(.horizontal, 9).padding(.vertical, 6)
                 .foregroundStyle(active ? night : .white)
                 .background(active ? frost : .clear, in: Capsule())
         }.buttonStyle(.plain)
@@ -571,6 +588,134 @@ private struct RoomSceneView: View {
         case .ordinaryStretchIgnored: "Ordinary stretch ignored"
         case .rejectedCropped: "Cropped upper body rejected"
         case .rejectedAmbiguousGroup: "Ambiguous group rejected"
+        }
+    }
+}
+
+// MARK: - Task 05 · Gesture Training Lab, Proximity Calibration & Desktop Shortcuts
+
+private struct TrainSceneView: View {
+    @ObservedObject var workspace: SpatialWorkspace
+    @ObservedObject var recorder: GestureDatasetRecorder
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("GESTURE LAB · OPERATOR PROXIMITY, SPACES & 30×69 RECORDER", systemImage: "brain.head.profile")
+                    .font(.caption.monospaced().weight(.bold))
+                    .foregroundStyle(frost)
+                Spacer()
+                Toggle("Trackpad ballistic", isOn: $workspace.ballisticCursor)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(.teal)
+            }
+
+            HStack(spacing: 12) {
+                // Live proximity calibration preview
+                VStack(alignment: .leading, spacing: 6) {
+                    ZStack(alignment: .bottomLeading) {
+                        if let frame = workspace.frame {
+                            Image(decorative: frame.image, scale: 1).resizable()
+                            HandOverlay(frame: frame, showMap: true, pinchRatio: workspace.currentPinchRatio)
+                        } else {
+                            Color.black.opacity(0.4)
+                        }
+                        HStack(spacing: 8) {
+                            Text(workspace.liveOperatorPalmPx.map { "Palm: \(Int($0)) px" } ?? "No foreground hand")
+                            Text("Gate ≥ \(Int(workspace.minOperatorPalmPx)) px").foregroundStyle(frost)
+                            if workspace.ignoredBystanders > 0 {
+                                Text("· \(workspace.ignoredBystanders) far ignored").foregroundStyle(.orange)
+                            }
+                        }
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.black.opacity(0.72), in: Capsule())
+                        .padding(8)
+                    }
+                    .frame(height: 170)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.14)))
+
+                    HStack(spacing: 8) {
+                        Button("Calibrate my desk distance") {
+                            workspace.calibrateDeskDistance()
+                        }
+                        .buttonStyle(.borderedProminent).tint(.teal)
+                        .controlSize(.small)
+                        Text("Blocks anyone farther behind you from controlling your Mac.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                // Desktop & App Shortcuts + 3-Finger Cheat Sheet
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("DESKTOPS & APPS (3-FINGER SWIPE OR CLICK)")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                        ForEach([MacShortcutAction.desktopLeft, .desktopRight, .missionControl, .appExpose, .nextApp, .browserBack, .browserForward, .undo]) { action in
+                            Button {
+                                workspace.runMacShortcut(action)
+                            } label: {
+                                Label(action.rawValue, systemImage: action.symbol)
+                                    .font(.caption2.weight(.semibold))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    Text("3 fingers ←/→ switches Desktops · ↑ Mission Control · ↓ App Windows")
+                        .font(.caption2).foregroundStyle(frost)
+                }
+                .padding(10)
+                .frame(width: 280)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            // 30x69 Landmark Dataset Recorder (Task 05)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("30×69 LANDMARK RECORDER (ANONYMOUS JSONL · NO VIDEO)")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    TextField("session-01", text: $recorder.sessionID)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 110)
+                    Picker("Split", selection: $recorder.split) {
+                        ForEach(DatasetSplit.allCases) { s in Text(s.rawValue.uppercased()).tag(s) }
+                    }
+                    .labelsHidden().frame(width: 85)
+                }
+
+                HStack(spacing: 8) {
+                    Picker("Class", selection: $recorder.activeLabel) {
+                        ForEach(GestureClass.allCases) { cls in
+                            let count = recorder.savedCounts[cls, default: 0]
+                            Text("\(cls.displayName) (\(count))").tag(cls)
+                        }
+                    }
+                    .labelsHidden()
+                    Button(recorder.recording ? "Recording…" : "Record 1.6s Clip") {
+                        recorder.startClip(durationSeconds: 1.6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(recorder.recording ? .orange : .teal)
+                    .disabled(recorder.recording || !workspace.running)
+                }
+
+                HStack {
+                    Text(recorder.lastMessage).font(.caption2.monospaced()).foregroundStyle(frost)
+                    Spacer()
+                    Text("Train: python3 studio/experiments/train_gestures.py")
+                        .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                }
+            }
+            .padding(10)
+            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
         }
     }
 }
