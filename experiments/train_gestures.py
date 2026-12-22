@@ -463,9 +463,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Task 05 Extensive Gesture Model Trainer")
     parser.add_argument("--data-dir", type=Path, default=Path("studio/data/gestures"))
     parser.add_argument("--runs-dir", type=Path, default=Path("studio/runs"))
-    parser.add_argument("--epochs", type=int, default=35)
+    parser.add_argument("--epochs", type=int, default=45)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--synthetic-smoke", action="store_true", help="Seeded synthetic pipeline check ONLY (not live accuracy)")
+    parser.add_argument("--allow-clip-holdout", action="store_true", help="When only train sessions exist, hold out the last 20% of clips per class chronologically (strictly clip-grouped)")
     parser.add_argument("--final-eval", action="store_true", help="Evaluate frozen winner once on sealed eval sessions")
     args = parser.parse_args()
 
@@ -482,16 +483,48 @@ def main() -> None:
     train_mask = splits == "train"
     dev_mask = splits == "dev"
     eval_mask = splits == "eval"
+
+    if train_mask.any() and not dev_mask.any() and args.allow_clip_holdout:
+        mode = "STAGED_REAL_WITHIN_SESSION_CLIP_HOLDOUT"
+        # Chronologically hold out the final 20% of distinct clipIDs per class (zero overlapping-window leakage!)
+        new_train = np.zeros(len(xs), dtype=bool)
+        new_dev = np.zeros(len(xs), dtype=bool)
+        for cls_idx in range(len(CLASSES)):
+            cls_indices = np.where(train_mask & (ys == cls_idx))[0]
+            if len(cls_indices) == 0:
+                continue
+            seen_clips: List[str] = []
+            seen_set = set()
+            for idx in cls_indices:
+                cid = str(clips[idx])
+                if cid not in seen_set:
+                    seen_set.add(cid)
+                    seen_clips.append(cid)
+            n_val = max(1, int(round(len(seen_clips) * 0.20)))
+            val_clip_set = set(seen_clips[-n_val:])
+            for idx in cls_indices:
+                if str(clips[idx]) in val_clip_set:
+                    new_dev[idx] = True
+                else:
+                    new_train[idx] = True
+        train_mask = new_train
+        dev_mask = new_dev
+
     if not train_mask.any() or not dev_mask.any():
-        raise RuntimeError("Need both 'train' and 'dev' sessions (record at least one TRAIN and one DEV session first).")
+        raise RuntimeError("Need both 'train' and 'dev' sessions (record a DEV session, or pass --allow-clip-holdout for within-session clip-grouped evaluation).")
 
     train_sessions = set(sessions[train_mask].tolist())
     dev_sessions = set(sessions[dev_mask].tolist())
     eval_sessions = set(sessions[eval_mask].tolist())
-    if train_sessions & dev_sessions or train_sessions & eval_sessions or dev_sessions & eval_sessions:
-        raise RuntimeError(
-            f"Session leakage detected! train={sorted(train_sessions)} dev={sorted(dev_sessions)} eval={sorted(eval_sessions)}"
-        )
+    if mode != "STAGED_REAL_WITHIN_SESSION_CLIP_HOLDOUT":
+        if train_sessions & dev_sessions or train_sessions & eval_sessions or dev_sessions & eval_sessions:
+            raise RuntimeError(
+                f"Session leakage detected! train={sorted(train_sessions)} dev={sorted(dev_sessions)} eval={sorted(eval_sessions)}"
+            )
+    else:
+        clip_overlap = set(clips[train_mask].tolist()) & set(clips[dev_mask].tolist())
+        if clip_overlap:
+            raise RuntimeError(f"Clip leakage detected: {sorted(clip_overlap)[:5]}")
 
     x_train_raw, y_train = xs[train_mask], ys[train_mask]
     x_dev_raw, y_dev = xs[dev_mask], ys[dev_mask]
@@ -542,6 +575,19 @@ def main() -> None:
             f"FA/idle-min={r['false_activations_per_idle_min_est']:<6}  "
             f"latency={r['latency_ms_per_window']:.4f}ms  params={r['params']}"
         )
+
+    best_entry = next(r for r in results if r["model"] == best_name)
+    print(f"\n--- Per-Class F1 ({best_name}) ---")
+    for cls_name, f1_val in best_entry["per_class_f1"].items():
+        print(f"  {cls_name:<20} F1={f1_val:.4f}")
+    if best_entry.get("top_confusions"):
+        print(f"\n--- Top Confusions ({best_name}) ---")
+        for c in best_entry["top_confusions"]:
+            print(f"  true={c['true']:<18} -> pred={c['pred']:<18} count={c['count']}")
+    if best_entry.get("threshold_sweep"):
+        print(f"\n--- Confidence Threshold Sweep ({best_name}) ---")
+        for row in best_entry["threshold_sweep"]:
+            print(f"  thr={row['threshold']:.2f}  macro-F1={row['macro_f1']:.4f}  acc={row['accuracy']:.4f}  FA/idle-min={row['fa_per_idle_min']}")
 
     out_dir = args.runs_dir / f"gesture_{mode.lower()}_{int(time.time())}"
     out_dir.mkdir(parents=True, exist_ok=True)
