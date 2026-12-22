@@ -220,7 +220,7 @@ public final class OnboardingController {
     /// The download step's installed-model scan has been kicked for this
     /// controller. The step view asks instead of latching itself: its
     /// onAppear fires again on every render pass (ImageRenderer's warm-up
-    /// included) and @State does not survive those passes.
+    /// included) and @ViewState does not survive those passes.
     private var installedScanDone = false
 
     /// Whether the step should kick its installed-model scan; true the

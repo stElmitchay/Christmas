@@ -21,23 +21,23 @@ public struct OnboardingRootView: View {
     let initialPermissions: PermissionSnapshot?
     let seedProgress: [String: DownloadProgress]
 
-    @State private var current: OnboardingStep
-    @State private var permissions: PermissionSnapshot
-    @State private var screenRecordingRequested = false
-    @State private var progress: [String: DownloadProgress]
-    @State private var phase: DownloadPhase?
-    @State private var runningArtifact: String?
-    @State private var downloadError: String?
-    @State private var busy = false
+    @ViewState private var current: OnboardingStep
+    @ViewState private var permissions: PermissionSnapshot
+    @ViewState private var screenRecordingRequested = false
+    @ViewState private var progress: [String: DownloadProgress]
+    @ViewState private var phase: DownloadPhase?
+    @ViewState private var runningArtifact: String?
+    @ViewState private var downloadError: String?
+    @ViewState private var busy = false
     /// Per-artifact installed-scan progress (0...1), present while the
     /// background SHA-256 check runs.
-    @State private var checking: [String: Double] = [:]
-    @State private var prepareStatus: String?
-    @State private var prepareResult: ModelPreparer.Result?
-    @State private var preparing = false
-    @State private var tokenDraft = ""
+    @ViewState private var checking: [String: Double] = [:]
+    @ViewState private var prepareStatus: String?
+    @ViewState private var prepareResult: ModelPreparer.Result?
+    @ViewState private var preparing = false
+    @ViewState private var tokenDraft = ""
     /// Overall download progress across all selected artifacts.
-    @State private var overallProgress: Double?
+    @ViewState private var overallProgress: Double?
 
     public init(
         state: OnboardingState, controller: OnboardingController,

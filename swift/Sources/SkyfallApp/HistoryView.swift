@@ -7,9 +7,9 @@ import SkyfallSession
 // ---------------------------------------------------------------------------
 
 struct HistoryView: View {
-    @State private var entries: [ActionLogEntry] = ActionLog.shared.entries()
-    @State private var query = ""
-    @State private var selection: Int?
+    @ViewState private var entries: [ActionLogEntry] = ActionLog.shared.entries()
+    @ViewState private var query = ""
+    @ViewState private var selection: Int?
 
     private var filtered: [(Int, ActionLogEntry)] {
         let indexed = Array(entries.enumerated()).reversed()

@@ -30,7 +30,7 @@ struct SkyfallMarkView: View {
     var rms: Double = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var motion = MarkMotion()
+    @ViewState private var motion = MarkMotion()
 
     private var animates: Bool {
         activity == .listening || activity == .working

@@ -249,7 +249,7 @@ public struct SkyfallOrbView: View {
 
 private struct StopButtonView: View {
     var onStop: () -> Void
-    @State private var hovering = false
+    @ViewState private var hovering = false
 
     var body: some View {
         Button(action: onStop) {
@@ -867,7 +867,7 @@ private struct StepColumnView: View {
 /// "Local model" badge: a popover with only true statements - the model file,
 /// the backend, and the no-network guarantee.
 struct LocalModelBadgeView: View {
-    @State private var showPopover = false
+    @ViewState private var showPopover = false
 
     var body: some View {
         Button(action: { showPopover.toggle() }) {
@@ -1133,7 +1133,7 @@ private func appIcon(named name: String, bundleId: String? = nil) -> NSImage? {
 /// proposal arrives (the pointer view re-creates it per proposal via `.id`).
 private struct SkyfallNotificationBanner: View {
     let action: ProposedAction
-    @State private var appeared = false
+    @ViewState private var appeared = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
