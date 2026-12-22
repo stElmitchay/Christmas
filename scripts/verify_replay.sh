@@ -505,7 +505,7 @@ swiftc -swift-version 6 \
     "$src/HandCamera.swift" \
     "$src/HandControlEngine.swift" \
     "$src/GestureRecorder.swift" \
-    "$src/TCNGestureRuntime.swift" \
+    "$root/experiments/baselines/"*.swift \
     "$src/PresenceLock.swift" \
     "$tmp/main.swift" \
     -o "$tmp/verify_replay"

@@ -1,8 +1,8 @@
 import Foundation
 import CoreGraphics
 
-enum GestureEngine: String, CaseIterable {
-    case rules = "Rules", tcn = "Personal TCN", maestro = "Maestro"
+enum MaestroGesture: Int, Sendable {
+    case fist, left, right, up, down, zoomIn, zoomOut, point, two, unknown
 }
 
 @MainActor
@@ -11,7 +11,7 @@ final class MaestroBridge {
     private let input = Pipe()
     private let output = Pipe()
     private var busy = false
-    private var candidate = 0
+    private var candidate = MaestroGesture.unknown
     private var armed = true
     private var lastAction = -Double.infinity
     private var lastFrame = -Double.infinity
@@ -41,11 +41,11 @@ final class MaestroBridge {
 
     func reset() {
         generation += 1
-        candidate = 0
+        candidate = .unknown
         armed = true
     }
 
-    func submit(_ frame: HandFrame?, completion: @escaping @MainActor (String, Int?) -> Void) {
+    func submit(_ frame: HandFrame?, completion: @escaping @MainActor (String, MaestroGesture?) -> Void) {
         guard !busy else { return }
         busy = true
         let token = generation
@@ -73,20 +73,28 @@ final class MaestroBridge {
             }
             let now = frame.timestamp
             guard token == generation, ProcessInfo.processInfo.systemUptime - now < 0.25 else {
-                candidate = 0
+                candidate = .unknown
                 return
             }
-            if now - lastFrame > 0.15 { candidate = 0 }
+            if now - lastFrame > 0.15 { candidate = .unknown }
             lastFrame = now
             let names = ["Fist","Left","Right","Up","Down","Zoom in","Zoom out","Point","Two","Unknown"]
             let id = Int(response[0])
             let score = response[1]
-            if id == 9 { armed = true }
-            let swipe = (1...4).contains(id) && score >= 80 ? id : 0
-            let fire = armed && swipe != 0 && swipe == candidate && now - lastAction > 1.1
-            if fire { armed = false; lastAction = now }
-            candidate = swipe
-            completion("\(names[id]) \(score)%", fire ? swipe : nil)
+            guard let label = MaestroGesture(rawValue: id) else { return }
+            let gesture: MaestroGesture = score >= 80 ? label : .unknown
+            let stable = gesture == candidate
+            candidate = gesture
+            let status = "\(names[id]) \(score)%"
+            switch gesture {
+            case .unknown, .point, .two, .fist:
+                if stable && gesture != .fist { armed = true }
+                completion(status, stable ? gesture : nil)
+            default:
+                let fire = armed && stable && now - lastAction > 1.1
+                if fire { armed = false; lastAction = now }
+                completion(status, fire ? gesture : nil)
+            }
         }
     }
 

@@ -1,29 +1,5 @@
 import SwiftUI
 
-struct PageSwipe {
-    private var origin: (point: CGPoint, time: Double)?
-    private var last = 0.0
-    private(set) var direction = 1
-    private var cooldown = 0.0
-
-    mutating func accept(center: CGPoint?, time: Double) -> Bool {
-        guard time >= cooldown else { return false }
-        if time - last > 0.16 { origin = nil }
-        guard let center else { return false }
-        last = time
-        if let origin, time - origin.time < 0.65, abs(center.y - origin.point.y) < 0.18 {
-            let crossesCenter = (center.x - 0.5) * (origin.point.x - 0.5) <= 0
-            guard crossesCenter, abs(center.x - origin.point.x) >= 0.33 else { return false }
-            direction = center.x < origin.point.x ? 1 : -1
-            self.origin = nil
-            cooldown = time + 1
-            return true
-        }
-        origin = (center, time)
-        return false
-    }
-}
-
 enum DeskTool: String {
     case focus = "Focus", rest = "Break", overlay = "Hand map", shield = "Ghost Shield"
 

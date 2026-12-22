@@ -70,7 +70,7 @@ struct WorkspaceView: View {
                             Button { workspace.select(app, open: true) } label: {
                                 FloatingCard(app: app, page: workspace.page,
                                              selected: workspace.selected == app,
-                                             hovering: workspace.hover == app, progress: workspace.progress,
+                                             hovering: workspace.hover == app, progress: 0,
                                              handMap: workspace.handMap, timerTool: workspace.timerTool)
                                 .frame(width: size.width * 0.23, height: size.height * 0.29)
                             }
@@ -80,7 +80,7 @@ struct WorkspaceView: View {
                             .position(x: size.width * app.anchor.x, y: size.height * app.anchor.y)
                         }
                         if let frame = workspace.frame {
-                            HandOverlay(frame: frame, showMap: workspace.handMap, pinchRatio: workspace.currentPinchRatio)
+                            HandOverlay(frame: frame, showMap: workspace.handMap)
                                 .allowsHitTesting(false)
                         }
                     } else if workspace.page == .office {
@@ -135,12 +135,6 @@ struct WorkspaceView: View {
                     Toggle("Away 5s", isOn: $workspace.autoLockAwayEnabled)
                         .toggleStyle(.switch).tint(.teal)
                         .help("Covers screen after 5s away and reveals automatically when you sit back down (or OS Locks in Desk settings).")
-                    Picker("Gestures", selection: $workspace.gestureEngine) {
-                        ForEach(GestureEngine.allCases, id: \.self) { engine in
-                            Text(engine.rawValue).tag(engine).disabled(engine == .tcn && !workspace.mlModelLoaded)
-                        }
-                    }.labelsHidden().frame(width: 128)
-                        .help("Maestro sends frames to a local Python process for swipe recognition. Train previews without triggering swipes.")
                     Toggle("Air Control", isOn: $workspace.airControlEnabled)
                         .toggleStyle(.switch).tint(.teal)
                         .help("Ballistic trackpad cursor, debounced click/drag, 2-finger scroll & ML gestures inside ANY app.")
@@ -156,7 +150,7 @@ struct WorkspaceView: View {
         case .office: "Office intelligence · anonymous tracking & walk-up briefing"
         case .room: "Cross-room signal · armed presets & stretch rejection"
         case .train: "Gesture lab · desk proximity calibration, Spaces & 30×69 landmark recorder"
-        default: "Pinch any card to open · switch apps for system-wide Air Control"
+        default: "Point then make a fist to open · switch apps for system-wide Air Control"
         }
     }
 
@@ -165,17 +159,7 @@ struct WorkspaceView: View {
             Circle()
                 .fill(workspace.accessibilityGranted ? frost : .orange)
                 .frame(width: 7, height: 7)
-            if workspace.gestureEngine == .maestro {
-                Text("Maestro · " + workspace.maestroStatus).font(.caption2.monospaced())
-            } else if workspace.mlModelLoaded && workspace.useTrainedMLGestures, let pred = workspace.livePrediction {
-                Text("ML: \(pred.label.shortName) \(Int((pred.confidence * 100).rounded()))%")
-                    .font(.caption2.monospaced().weight(.bold))
-                    .foregroundStyle(pred.label == .idle ? .secondary : frost)
-            } else {
-                Text(workspace.accessibilityGranted ? (workspace.useTrainedMLGestures && workspace.mlModelLoaded ? "ML READY" : "AIR CONTROL") : "NEEDS ACCESSIBILITY")
-                    .font(.caption2.monospaced().weight(.bold))
-                    .foregroundStyle(workspace.accessibilityGranted ? frost : .orange)
-            }
+            Text("Maestro · " + workspace.maestroStatus).font(.caption2.monospaced())
             Text("·").foregroundStyle(.secondary)
             if let away = workspace.awayCountdown {
                 Text("\(workspace.awayMode == .privacyVeil ? "VEIL" : "LOCK") IN \(Int(ceil(away)))s")
@@ -300,7 +284,7 @@ struct WorkspaceView: View {
         if workspace.page == .train {
             return "Record anonymized 30×69 hand landmark windows (zero video saved), then train BiGRU/LSTM/TCN locally with PyTorch."
         }
-        return "In any app: point (ballistic trackpad) · pinch click/drag · 2-finger scroll · 3-finger swipe Spaces/Mission Control · open hand home."
+        return "In any app: point (ballistic trackpad) · fist to click or drag · two fingers to scroll · swipe to navigate · zoom out to return."
     }
 
     private var backdrop: some View {
@@ -330,7 +314,7 @@ struct WorkspaceView: View {
                     .foregroundStyle(frost).shadow(color: frost, radius: 16)
             }.frame(width: 128, height: 128)
             Text(workspace.running ? "Starting camera…" : "Camera paused").font(.title3.bold())
-            Text("Video stays on this Mac.\nPinch to click/drag · 2 fingers to scroll in any app.")
+            Text("Video stays on this Mac.\nPoint then make a fist to click/drag · 2 fingers to scroll in any app.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
         }.offset(y: -16)
     }
@@ -353,7 +337,7 @@ struct WorkspaceView: View {
             }.shadow(radius: 3)
             Spacer()
             tabBar
-            Label("Point & pinch to open · Switch apps for cursor, click, drag & 2-finger scroll", systemImage: "hand.point.up.left.fill")
+            Label("Point then make a fist to open · Switch apps for cursor, click, drag & 2-finger scroll", systemImage: "hand.point.up.left.fill")
                 .font(.caption.weight(.medium)).shadow(radius: 3)
         }.padding(16)
     }
@@ -731,7 +715,7 @@ private struct TrainSceneView: View {
                     ZStack {
                         if let frame = workspace.frame {
                             Image(decorative: frame.image, scale: 1).resizable()
-                            HandOverlay(frame: frame, showMap: true, pinchRatio: workspace.currentPinchRatio)
+                            HandOverlay(frame: frame, showMap: true)
                         } else {
                             Color.black.opacity(0.45)
                         }
@@ -770,20 +754,10 @@ private struct TrainSceneView: View {
                         }
                         .buttonStyle(.bordered).controlSize(.small)
                         .disabled(recorder.recording || recorder.lastClipID == nil)
-                        Button("Reload ML") {
-                            workspace.reloadTrainedModel()
-                        }
-                        .buttonStyle(.bordered).controlSize(.small)
+                        Button("Restart Maestro") { workspace.restartMaestro() }
+                            .buttonStyle(.bordered).controlSize(.small)
                         Spacer()
-                        if workspace.gestureEngine == .maestro {
-                            Text("Maestro preview · " + workspace.maestroStatus)
-                        } else if let pred = workspace.livePrediction, workspace.mlModelLoaded {
-                            Text(String(format: "TCN: %@ %.0f%% (%.2fms)", pred.label.shortName, pred.confidence * 100, pred.inferenceMs))
-                                .font(.caption2.monospaced().weight(.semibold)).foregroundStyle(frost)
-                        } else {
-                            Text("Train: \(recorder.inventory.totalWindowsBySplit[.train, default: 0])w · Dev: \(recorder.inventory.totalWindowsBySplit[.dev, default: 0])w")
-                                .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                        }
+                        Text("Maestro preview · " + workspace.maestroStatus)
                     }
                 }
                 .frame(maxWidth: .infinity)

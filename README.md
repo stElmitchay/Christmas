@@ -23,13 +23,12 @@ bash scripts/build_app.sh --release
 open build/Christmas.app
 ```
 
-The camera, Pinch to open and system-wide Air Control start enabled on launch so hands-free control works immediately. Point at any card and pinch to open or run it. When you switch to any other Mac app (Safari, Notes, Finder, etc.), Air Control stays active with a glowing reticle and floating HUD chip:
+Maestro is the only live hand gesture recogniser. Run `bash scripts/setup_maestro.sh` before launch. With Air Control enabled, point at a card until highlighted, then make a fist to open it. In other apps use these controls.
 
-- **Point (index finger)** — moves the macOS cursor smoothly across the screen (One-Euro filtered with pre-pinch freeze so closing fingers does not slip off targets).
-- **Pinch (thumb + index)** — quick pinch clicks, double-pinch double-clicks, pinch-and-hold drags windows/sliders/text.
-- **Two-finger scroll (index + middle up, ring + pinky curled)** — continuous smooth pixel scrolling inside any app.
-- **Thumb + middle pinch** — right-clicks at the cursor.
-- **Hold an open hand up (~0.7s)** — brings Christmas back to the front.
+- **Point** to move the cursor, then **make a fist** to press. Relax to release, or hold and move to drag.
+- **Two fingers** move vertically to scroll.
+- **Point then zoom in** to right-click. **Zoom out** brings Christmas back.
+- **Swipe** left or right for desktops, up for Mission Control or down for App Exposé.
 
 System-wide clicks and scrolling require macOS Accessibility permission for Christmas (click **Enable Mac Control** in the top banner if prompted). Press **Shift-Command-Escape** or click **Stop** at any time to halt camera and Air Control independently.
 
@@ -52,9 +51,9 @@ bash scripts/verify_replay.sh
 
 Shift-Command-Escape, the Stop button and the menu bar Stop automation item work independently of the Skyfall assistant. Stopping automation halts camera, replays, briefings and armed presets while preserving any active Ghost Shield veil until owner restoration.
 
-With the camera running, hold an open hand steady for about 0.7 seconds while the launched app is frontmost to return. A floating indicator shows progress and includes a camera stop button. Background gestures pause in unrelated apps. Close or minimize Christmas to stop capture.
+Air Control can continue in the background when Christmas is minimized. Use Stop to end capture. The assistant has its own Preview and Live settings.
 
-Start assistant opens the separate local model and permissions setup. With the assistant and pinch actions enabled in Safari launched from Work, extend your index and middle fingers, curl the others and move up/down to scroll or left/right for next/previous tab. Lower your hand between strokes. Preview proposes assistant actions. Live mode can operate the Mac. Shift-Command-Escape stops the assistant. Direct launcher, audio and Desk controls work independently of Live mode.
+Start assistant opens the separate local model and permissions setup.
 
 Ghost Shield places opaque panels on connected displays and stops the camera. It does not lock the Mac. Restore by clicking Restore displays or using the Christmas menu. Automatic approach prediction remains a separate experiment.
 
@@ -62,10 +61,10 @@ Ghost Shield places opaque panels on connected displays and stops the camera. It
 
 Open [Ghost Shield](experiments/ghost-shield.html) locally. Play each synthetic walk, then change the path height or warning window. The first speed estimate uses one second of motion. The rule projects a straight horizontal path at that speed. No cameras or system controls are used. Record your prediction in [the worksheet](experiments/first-walks.html).
 
-### Maestro swipe experiment
+### Maestro runtime
 
-From the checkout, run `bash scripts/setup_maestro.sh` with Python 3 and keep the development app at `build/Christmas.app`. The optional environment and weights live in `.build/maestro`. Select **Maestro** in the gesture picker with Air Control on. A local Python process reads mirrored frames over a pipe, extracts MediaPipe landmarks and scores 16-frame sequences on CPU. The worker does not save or upload frames. Switching engines or pausing the camera stops it.
+Keep the development app at `build/Christmas.app` alongside the checkout. The environment and weights live in `.build/maestro`. A local Python process reads mirrored frames over a pipe, extracts MediaPipe landmarks and scores 16-frame sequences on CPU. The worker does not save or upload frames. Pausing capture or disabling Air Control stops it.
 
-Use **Train** to preview labels. Elsewhere in Christmas swipe left for the next page or right for the previous page. In other apps swipe left/right to move to the next/previous desktop, up for Mission Control or down for App Exposé. Return to neutral between commands. Click, drag and scroll keep their existing controls. Choose **Personal TCN** for your locally trained commands or **Rules** for geometry alone.
+Use **Train** to preview labels without triggering actions, or **Restart Maestro** to retry after a worker failure. There is no fallback engine. The old TCN and geometry baseline run only in offline experiments. Replay checks cover those historical baselines and do not measure live Maestro accuracy.
 
 [Maestro](https://github.com/ntsrigaud/Maestro), I-Cheng Chang, Eder Jorvin Guerrero, Khishig Tuguldur, Neil Taison Rigaud and Sley Hortès, *Maestro: A Lightweight Hand Gesture Recognition System for Touchless Presentation Control*. Code under Apache 2.0. The [pretrained weights](https://huggingface.co/ntsrigaud/maestro-lstm-hybrid) have a separate [research-use license](https://github.com/ntsrigaud/Maestro/blob/main/MODEL_LICENSE.md). Use for non-commercial evaluation and personal experiments only. Setup retains the upstream notices. Training datasets include LD-ConGR (Liu et al., CVPR 2022), Jester (Materzynska et al., ICCVW 2019) and IPN Hand (Benitez-Garcia et al., ICPR 2020, CC BY 4.0).

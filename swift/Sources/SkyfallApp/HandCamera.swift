@@ -91,55 +91,6 @@ struct HandFrame: Sendable {
         return nil
     }
 
-    private func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
-        hypot((a.x - b.x) * CGFloat(image.width), (a.y - b.y) * CGFloat(image.height))
-    }
-
-    func pinchRatio(recentPalm: CGFloat?) -> CGFloat? {
-        guard let tip, let thumb = points[.thumbTip] else { return nil }
-        guard let scale = palmScale ?? recentPalm, scale > 10 else { return nil }
-        return distance(thumb, tip) / scale
-    }
-
-    func middlePinchRatio(recentPalm: CGFloat?) -> CGFloat? {
-        guard let mid = points[.middleTip], let thumb = points[.thumbTip] else { return nil }
-        guard let scale = palmScale ?? recentPalm, scale > 10 else { return nil }
-        return distance(thumb, mid) / scale
-    }
-
-    /// Two-finger scroll pose: index + middle extended upward, ring + little curled down.
-    var twoFingerScrollAnchor: CGPoint? {
-        guard let iTip = points[.indexTip], let iPIP = points[.indexPIP],
-              let mTip = points[.middleTip], let mPIP = points[.middlePIP],
-              let rTip = points[.ringTip], let rPIP = points[.ringPIP] else { return nil }
-        let indexUp = (iPIP.y - iTip.y) > 0.038
-        let middleUp = (mPIP.y - mTip.y) > 0.038
-        let ringCurled = rTip.y >= rPIP.y - 0.012
-        let littleCurled: Bool
-        if let lTip = points[.littleTip], let lPIP = points[.littlePIP] {
-            littleCurled = lTip.y >= lPIP.y - 0.012
-        } else {
-            littleCurled = true
-        }
-        guard indexUp, middleUp, ringCurled, littleCurled else { return nil }
-        let fingerGap = hypot(iTip.x - mTip.x, iTip.y - mTip.y)
-        guard fingerGap < 0.14 else { return nil }
-        return CGPoint(x: (iTip.x + mTip.x) * 0.5, y: (iTip.y + mTip.y) * 0.5)
-    }
-
-    /// Three-finger Space/Mission Control pose: index + middle + ring extended upward, pinky curled.
-    var threeFingerNavAnchor: CGPoint? {
-        guard let iTip = points[.indexTip], let iPIP = points[.indexPIP],
-              let mTip = points[.middleTip], let mPIP = points[.middlePIP],
-              let rTip = points[.ringTip], let rPIP = points[.ringPIP],
-              let lTip = points[.littleTip], let lPIP = points[.littlePIP] else { return nil }
-        let indexUp = (iPIP.y - iTip.y) > 0.038
-        let middleUp = (mPIP.y - mTip.y) > 0.038
-        let ringUp = (rPIP.y - rTip.y) > 0.032
-        let littleCurled = lTip.y >= lPIP.y - 0.008
-        guard indexUp, middleUp, ringUp, littleCurled else { return nil }
-        return CGPoint(x: (iTip.x + mTip.x + rTip.x) / 3.0, y: (iTip.y + mTip.y + rTip.y) / 3.0)
-    }
 }
 
 /// Desk-proximity filter: rejects distant/background hands so bystanders across the room

@@ -39,17 +39,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var selected: WorkspaceApp?
     @Published private(set) var hover: WorkspaceApp?
     @Published var assistantStarted = false
-    /// Always on by default so pinching opens apps and controls the Mac immediately.
-    @Published var pinchToOpen = true {
-        didSet { pinch = PinchSelector() }
-    }
-    /// Always on by default: controls real macOS cursor, click, drag, 2-finger scroll & 3-finger Spaces in ANY app.
     @Published var airControlEnabled = true {
         didSet {
-            if !airControlEnabled {
-                airControl.reset()
-                airOverlay.hide()
-            }
+            restartMaestro()
         }
     }
     /// Trackpad-style ballistic relative cursor (smooth precision at low speed, fast travel on flicks).
@@ -61,28 +53,11 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var ignoredBystanders: Int = 0
     @Published private(set) var accessibilityGranted: Bool = AXIsProcessTrusted() || CGPreflightPostEventAccess()
     @Published private(set) var airSnapshot = AirControlSnapshot()
-    @Published private(set) var currentPinchRatio: CGFloat?
     let gestureRecorder = GestureDatasetRecorder()
 
-    // Trained TCN neural network live inference (Task 05)
-    @Published var gestureEngine: GestureEngine = .tcn {
-        didSet {
-            maestro?.stop()
-            maestro = nil
-            maestroStatus = "Loading"
-            livePrediction = nil
-            liveExtractor.reset()
-            mlGate.reset()
-            swipe = PageSwipe()
-        }
-    }
-    var useTrainedMLGestures: Bool { gestureEngine == .tcn }
     @Published private(set) var maestroStatus = "Loading"
     private var maestro: MaestroBridge?
-    @Published private(set) var mlModelLoaded = false
-    @Published private(set) var mlModelPath: String?
-    @Published private(set) var livePrediction: GesturePrediction?
-    @Published private(set) var lastMLAction: String = ""
+    private var pointedAt = -Double.infinity
 
     // Walk-away presence guard (5s away -> Ghost Shield Veil with auto-reveal on sit-back-down, or OS Lock ⌃⌘Q)
     @Published var autoLockAwayEnabled = true {
@@ -145,19 +120,12 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     let veil = DisplayVeil()
     private let speaker = LocalBriefingSpeaker()
-    private let airControl = HandControlEngine()
+    private let airControl = MaestroInput()
     private let airOverlay = AirControlOverlay()
     private let awayOverlay = AwayWarningOverlay()
     private var walkAway = WalkAwayTracker()
     private var liveCrossRoomDetector = CrossRoomDetector()
     private var bystanderStreak = 0
-    private var tcnModel: TCNGestureModel?
-    private var liveExtractor = GestureFeatureExtractor()
-    private var mlGate = LiveGestureTriggerGate(confidenceThreshold: 0.72, requiredConsecutive: 3, cooldownSeconds: 1.1, requiredNeutralFrames: 2)
-    private var mlFrameCounter = 0
-    private var returnDetector = ReturnGesture()
-    private var palm: (scale: CGFloat, time: Double)?
-    private var swipe = PageSwipe()
     private let camera = HandCamera()
     private var recallAfter = 0.0
     private var inputAfter = 0.0
@@ -165,8 +133,6 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private var userStoppedCamera = false
     private var window: NSWindow?
     private var generation = 0
-    private var pinch = PinchSelector()
-    var progress: Double { pinch.progress }
     private var watchdog: Task<Void, Never>?
     private var replayTask: Task<Void, Never>?
     private var officeTask: Task<Void, Never>?
@@ -178,24 +144,19 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         return manualSequence
     }
 
-    func reloadTrainedModel() {
-        if let model = TCNGestureModel.loadDefault() {
-            tcnModel = model
-            mlModelLoaded = true
-            mlModelPath = model.sourcePath
-            mlGate = LiveGestureTriggerGate(
-                confidenceThreshold: max(0.72, model.recommendedThreshold),
-                requiredConsecutive: 3,
-                cooldownSeconds: 1.1,
-                requiredNeutralFrames: 2
-            )
-            liveExtractor.reset()
-            result = "Loaded trained TCN gesture model (12 classes)"
-        } else {
-            tcnModel = nil
-            mlModelLoaded = false
-            mlModelPath = nil
-        }
+    func restartMaestro() {
+        maestro?.stop()
+        maestro = nil
+        maestroStatus = airControlEnabled ? "Loading" : "Paused"
+        clearInput()
+    }
+
+    private func clearInput() {
+        maestro?.reset()
+        airControl.reset()
+        airOverlay.hide()
+        hover = nil
+        pointedAt = -.infinity
     }
 
     func cancelAutoLockWarning() {
@@ -261,7 +222,6 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private func recallFromBackground() {
         airControl.reset()
         airOverlay.hide()
-        returnDetector = ReturnGesture()
         recallAfter = ProcessInfo.processInfo.systemUptime + 1.2
         interruptAssistant()
         show()
@@ -270,10 +230,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         airControl.reset()
         airOverlay.hide()
-        returnDetector = ReturnGesture()
         refreshAccessibility()
         inputAfter = ProcessInfo.processInfo.systemUptime + 0.25
-        pinch = PinchSelector()
+        clearInput()
     }
 
     func show() {
@@ -315,7 +274,6 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             airOverlay.onRequestAccessibility = { [weak self] in self?.requestAccessibilityPermission() }
             airOverlay.onStop = { [weak self] in self?.emergencyStop() }
             awayOverlay.onCancel = { [weak self] in self?.cancelAutoLockWarning() }
-            reloadTrainedModel()
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.title = "Christmas"
             panel.isReleasedWhenClosed = false
@@ -337,8 +295,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        swipe = PageSwipe()
-        pinch = PinchSelector()
+        clearInput()
         hover = nil
     }
 
@@ -359,11 +316,6 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         awayOverlay.hide()
         walkAway.reset()
         awayCountdown = nil
-        liveExtractor.reset()
-        mlGate.reset()
-        livePrediction = nil
-        returnDetector = ReturnGesture()
-        swipe = PageSwipe()
         generation += 1
         watchdog?.cancel()
         camera.stop()
@@ -372,10 +324,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         maestroStatus = "Loading"
         running = false
         frame = nil
-        currentPinchRatio = nil
-        pinch = PinchSelector()
+        clearInput()
         selected = nil
-        palm = nil
         hover = nil
         status = "Camera paused"
         if !replayRunning && !officeReplayRunning && !crossRoomRunning {
@@ -743,7 +693,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         page = destination
         // Auto-enable live Vision body pose on Room tab (or while a room preset is armed)
         liveBodyPoseEnabled = (destination == .room) || (armedUntil != nil)
-        pinch = PinchSelector()
+        clearInput()
         inputAfter = ProcessInfo.processInfo.systemUptime + 0.3
         selected = nil
         hover = nil
@@ -782,7 +732,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     func select(_ app: WorkspaceApp, open: Bool) {
         guard page.isCardGrid, !opening, !veil.active else { return }
         selected = app
-        pinch = PinchSelector()
+        clearInput()
         result = nil
         guard open else { return }
         if desk { runTool(app.tool); return }
@@ -893,7 +843,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
 
         // If veiled right now (manual, approach, or away), do not run pointer/gesture/room actions
-        if veil.active { return }
+        if veil.active { clearInput(); return }
 
         // 2. Scene 1 Live Shoulder-Surf / 2nd-Person Ghost Shield (requires owner click to restore)
         if liveBystanderShieldEnabled && router.state != .stopped {
@@ -953,149 +903,16 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             gestureRecorder.observe(sample)
         }
 
-        // Live trained TCN neural network inference (~10 Hz when 30 frames buffered)
-        var mlFiredGesture: GestureClass?
-        if useTrainedMLGestures, let tcnModel, !gestureRecorder.recording {
-            if let window = liveExtractor.push(
-                points: sample.points,
-                palmScalePx: sample.operatorPalmPx ?? sample.palmScale,
-                imageWidth: CGFloat(sample.image.width),
-                imageHeight: CGFloat(sample.image.height),
-                timestamp: sample.timestamp
-            ) {
-                mlFrameCounter += 1
-                if mlFrameCounter % 3 == 0 {
-                    let pred = tcnModel.predict(rawWindow: window)
-                    livePrediction = pred
-                    if useTrainedMLGestures && !veil.active && router.state != .stopped {
-                        mlFiredGesture = mlGate.observe(pred, at: sample.timestamp)
-                    }
-                }
-            }
-        }
-
-        if let scale = sample.palmScale { palm = (scale, sample.timestamp) }
-        if let palm, sample.timestamp - palm.time > 0.9 { self.palm = nil }
-
-        let ratio = sample.pinchRatio(recentPalm: palm?.scale)
-        let middleRatio = sample.middlePinchRatio(recentPalm: palm?.scale)
-        let scrollAnchor = sample.twoFingerScrollAnchor
-        // When trained TCN is active, let the neural network own 3-finger Space/Mission/Exposé/Back commands
-        let mlOwnsDiscrete = (mlModelLoaded && useTrainedMLGestures) || gestureEngine == .maestro
-        let threeFingerAnchor = mlOwnsDiscrete ? nil : sample.threeFingerNavAnchor
-        currentPinchRatio = ratio
-
-        let screenBounds = CGDisplayBounds(CGMainDisplayID())
-        let isForeground = (window?.isKeyWindow == true && NSApp.isActive)
-
-        if gestureEngine == .maestro { observeMaestro(sample, foreground: isForeground) }
-
-        // Dispatch discrete commands fired by your trained TCN model
-        if let fired = mlFiredGesture, page != .train {
-            dispatchTrainedGesture(fired, isForeground: isForeground)
-        }
-
-        // OUTSIDE CHRISTMAS WINDOW: Full system-wide Air Control (ballistic cursor, click, drag, 2-finger scroll, 3-finger Spaces)
-        guard isForeground else {
-            guard airControlEnabled, !veil.active else {
-                airOverlay.hide()
-                status = "Air Control paused"
-                return
-            }
-
-            // Open-hand hold recalls Christmas overlay from any app
-            let returnProgress: Double
-            if sample.timestamp >= recallAfter {
-                returnProgress = returnDetector.update(sample.openHandCenter, at: sample.timestamp)
-                if returnProgress >= 1.0 {
-                    recallFromBackground()
-                    return
-                }
-            } else {
-                returnProgress = 0
-            }
-
-            // While holding open hand to return, freeze cursor movement so nothing clicks accidentally
-            let postEvents = returnProgress < 0.25 && sample.operatorPresent
-            let snap = airControl.process(
-                tip: sample.stableCursorPoint,
-                pinchRatio: ratio,
-                middlePinchRatio: middleRatio,
-                scrollAnchor: scrollAnchor,
-                threeFingerAnchor: threeFingerAnchor,
-                time: sample.timestamp,
-                screenBounds: screenBounds,
-                postSystemEvents: postEvents
-            )
-            airSnapshot = snap
-            airOverlay.update(snap, returnProgress: returnProgress, showOutsideApp: true)
-            status = "Air Control · \(snap.mode.rawValue)"
+        guard running, airControlEnabled, !veil.active, router.state != .stopped,
+              !gestureRecorder.recording, !opening, sample.timestamp >= inputAfter else {
+            clearInput()
             return
         }
-
-        // INSIDE CHRISTMAS WINDOW
-        airOverlay.hide()
-        guard sample.timestamp >= inputAfter else { return }
-
-        // Do not accidentally switch pages while recording a gesture training clip
-        if gestureEngine != .maestro, !gestureRecorder.recording, swipe.accept(center: sample.openHandCenter, time: sample.timestamp) {
-            let pages = WorkspacePage.allCases
-            let index = pages.firstIndex(of: page) ?? 0
-            switchPage(pages[(index + swipe.direction + pages.count) % pages.count])
-            return
-        }
-
-        // On card pages: snappy direct pinch opens/runs immediately!
-        if page.isCardGrid {
-            let target = WorkspaceApp.allCases.first { app in
-                guard let tip = sample.tip else { return false }
-                return abs(tip.x - app.anchor.x) < 0.145 && abs(tip.y - app.anchor.y) < 0.175
-            }
-            if let app = pinch.update(time: sample.timestamp, tip: sample.tip, ratio: ratio, target: target) {
-                select(app, open: pinchToOpen)
-                if running { status = "Opened " + label(app) }
-                return
-            }
-            hover = pinch.locked ?? target
-            if let app = pinch.locked {
-                status = "Pinching " + label(app)
-            } else if sample.ignoredBystanderCount > 0 && sample.tip == nil {
-                status = "Distant hand ignored (\(sample.ignoredBystanderCount)) · come closer"
-            } else if ratio == nil {
-                status = "Show your hand · point & pinch"
-            } else if let target {
-                status = "Pinch to open " + label(target)
-            } else if threeFingerAnchor != nil {
-                status = "3-finger Spaces ready (switch to any app)"
-            } else if scrollAnchor != nil {
-                status = "2-finger scroll ready (switch to any app)"
-            } else {
-                status = "Point at a card or switch apps for Air Control"
-            }
-        } else if page == .train {
-            hover = nil
-            status = gestureRecorder.recording
-                ? "Recording \(gestureRecorder.activeLabel.displayName)…"
-                : (sample.operatorPalmPx.map { "Desk palm: \(Int($0)) px (gate ≥\(Int(minOperatorPalmPx)) px)" } ?? "Show foreground hand to calibrate or record")
-        } else {
-            let snap = airControl.process(
-                tip: sample.stableCursorPoint,
-                pinchRatio: ratio,
-                middlePinchRatio: middleRatio,
-                scrollAnchor: scrollAnchor,
-                threeFingerAnchor: threeFingerAnchor,
-                time: sample.timestamp,
-                screenBounds: screenBounds,
-                postSystemEvents: airControlEnabled && accessibilityGranted
-            )
-            airSnapshot = snap
-            hover = nil
-            status = "Air Control · \(snap.mode.rawValue)"
-        }
+        observeMaestro(sample, foreground: window?.isKeyWindow == true && NSApp.isActive)
     }
 
     private func observeMaestro(_ sample: HandFrame, foreground: Bool) {
-        guard running, maestroStatus != "Unavailable" else { return }
+        guard maestroStatus != "Unavailable" else { return }
         if maestro == nil {
             guard let bridge = try? MaestroBridge() else { maestroStatus = "Unavailable"; return }
             maestro = bridge
@@ -1108,8 +925,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         guard let bridge = maestro, maestroStatus != "Loading" else { return }
         guard airControlEnabled, !veil.active, router.state != .stopped, !gestureRecorder.recording,
               sample.operatorPresent, sample.faceCount <= 1, sample.foregroundHandCount == 1,
-              sample.ignoredBystanderCount == 0, sample.points[.wrist] != nil else {
-            bridge.reset()
+              sample.ignoredBystanderCount == 0, sample.points[.wrist] != nil, sample.ownerMatch?.matched != false else {
+            clearInput()
             if maestroStatus != "Waiting" { maestroStatus = "Waiting" }
             return
         }
@@ -1118,74 +935,65 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         bridge.submit(sample) { [weak self, weak bridge] status, direction in
             guard let self, let bridge, self.maestro === bridge else { return }
             self.maestroStatus = status
-            guard let direction, self.running, self.airControlEnabled, !self.veil.active,
+            if status == "Unavailable" { self.clearInput(); return }
+            guard self.running, self.airControlEnabled, !self.veil.active, !self.opening,
                   self.router.state != .stopped, !self.gestureRecorder.recording,
-                  self.page == originalPage, self.page != .train, self.operatorPresent,
+                  self.page == originalPage, self.operatorPresent,
                   pid == NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                  foreground == (self.window?.isKeyWindow == true && NSApp.isActive) else { return }
-            if foreground {
-                let pages = WorkspacePage.allCases
-                guard direction <= 2, let index = pages.firstIndex(of: originalPage) else { return }
-                self.switchPage(pages[(index + (direction == 1 ? 1 : -1) + pages.count) % pages.count])
-            } else if self.accessibilityGranted {
-                let actions: [GestureClass] = [.desktopRight, .desktopLeft, .missionControl, .appExpose]
-                self.dispatchTrainedGesture(actions[direction - 1], isForeground: false)
+                  foreground == (self.window?.isKeyWindow == true && NSApp.isActive) else {
+                self.clearInput()
+                return
             }
+            if foreground && self.page == .train { return }
+            guard let direction else { return }
+            self.handleMaestro(direction, sample: sample, foreground: foreground)
         }
     }
 
-    private func dispatchTrainedGesture(_ gesture: GestureClass, isForeground: Bool) {
-        guard airControlEnabled, !veil.active else { return }
-        switch gesture {
-        case .desktopLeft:
-            if accessibilityGranted { airControl.poster.postShortcut(.desktopLeft) }
-            lastMLAction = "ML · Desktop Left"
-            result = "\(gestureEngine.rawValue) → Desktop Left (⌃←)"
-        case .desktopRight:
-            if accessibilityGranted { airControl.poster.postShortcut(.desktopRight) }
-            lastMLAction = "ML · Desktop Right"
-            result = "\(gestureEngine.rawValue) → Desktop Right (⌃→)"
-        case .missionControl:
-            if accessibilityGranted { airControl.poster.postShortcut(.missionControl) }
-            lastMLAction = "ML · Mission Control"
-            result = "\(gestureEngine.rawValue) → Mission Control (⌃↑)"
-        case .appExpose:
-            if accessibilityGranted { airControl.poster.postShortcut(.appExpose) }
-            lastMLAction = "ML · App Exposé"
-            result = "\(gestureEngine.rawValue) → App Exposé (⌃↓)"
-        case .browserBack:
-            if accessibilityGranted { airControl.poster.postShortcut(.browserBack) }
-            lastMLAction = "ML · Back"
-            result = "\(gestureEngine.rawValue) → Browser Back (⌘[)"
-        case .openPalmStop:
-            lastMLAction = "ML · Open Palm"
-            if !isForeground {
-                recallFromBackground()
-            } else {
-                interruptAssistant()
-                speaker.stop()
-                result = "\(gestureEngine.rawValue) → Open palm stop"
-            }
-        case .thumbsUpConfirm:
-            lastMLAction = "ML · Confirmed 👍"
-            confirmAssistant()
-            result = "\(gestureEngine.rawValue) → Thumbs-up confirmed 👍"
-        case .rightClick:
-            if !isForeground && accessibilityGranted {
-                airControl.poster.rightClick(at: airSnapshot.screenPoint)
-                lastMLAction = "ML · Right Click"
-            }
-        case .idle, .pinchClick, .pinchDrag, .twoFingerScroll:
-            // Continuous cursor, pinch click/drag and 2-finger smooth scroll run at 30fps in HandControlEngine
-            break
+    private func handleMaestro(_ gesture: MaestroGesture, sample: HandFrame, foreground: Bool) {
+        if foreground && (gesture == .left || gesture == .right) {
+            let pages = WorkspacePage.allCases
+            guard let index = pages.firstIndex(of: page) else { return }
+            switchPage(pages[(index + (gesture == .left ? 1 : -1) + pages.count) % pages.count])
+            return
         }
+        if foreground && page.isCardGrid {
+            if gesture == .point {
+                hover = WorkspaceApp.allCases.first { app in
+                    guard let tip = sample.tip else { return false }
+                    return abs(tip.x - app.anchor.x) < 0.145 && abs(tip.y - app.anchor.y) < 0.175
+                }
+                pointedAt = sample.timestamp
+            } else if gesture == .fist, let target = hover, sample.timestamp - pointedAt < 0.85 {
+                select(target, open: true)
+                return
+            } else if gesture != .unknown || sample.timestamp - pointedAt >= 0.85 {
+                hover = nil
+            }
+            status = hover.map { "Make a fist to open " + label($0) } ?? "Point at a card"
+            return
+        }
+        if !foreground && gesture == .zoomOut && sample.timestamp >= recallAfter {
+            recallFromBackground()
+            return
+        }
+        guard accessibilityGranted else { clearInput(); return }
+        let snap = airControl.apply(gesture, frame: sample)
+        airSnapshot = snap
+        if !foreground {
+            airOverlay.update(snap, returnProgress: 0, showOutsideApp: true)
+            let shortcuts: [MaestroGesture: MacShortcutAction] = [
+                .left: .desktopRight, .right: .desktopLeft, .up: .missionControl, .down: .appExpose
+            ]
+            if let shortcut = shortcuts[gesture] { airControl.poster.postShortcut(shortcut) }
+        }
+        status = "Maestro · " + snap.mode.rawValue
     }
 }
 
 struct HandOverlay: View {
     let frame: HandFrame
     let showMap: Bool
-    let pinchRatio: CGFloat?
 
     private static let chains: [[HandFrame.Joint]] = [
         [.wrist, .thumbCMC, .thumbMP, .thumbIP, .thumbTip],
@@ -1209,34 +1017,16 @@ struct HandOverlay: View {
             }
             if showMap { context.stroke(lines, with: .color(.mint.opacity(0.85)), lineWidth: 2) }
 
-            let isPinching = (pinchRatio ?? 1.0) <= 0.38
-            if let thumb = points[.thumbTip], let index = points[.indexTip] {
-                var pinchLine = Path()
-                pinchLine.move(to: thumb)
-                pinchLine.addLine(to: index)
-                context.stroke(
-                    pinchLine,
-                    with: .color(isPinching ? .yellow : .mint.opacity(0.6)),
-                    lineWidth: isPinching ? 4 : 2
-                )
-            }
-
             for (key, p) in points {
                 if !showMap && key != .indexTip && key != .thumbTip { continue }
                 context.fill(Path(ellipseIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)), with: .color(.white))
                 if key == .indexTip {
-                    let ringSize: CGFloat = isPinching ? 22 : 32
+                    let ringSize: CGFloat = 32
                     context.stroke(
                         Path(ellipseIn: CGRect(x: p.x - ringSize / 2, y: p.y - ringSize / 2, width: ringSize, height: ringSize)),
-                        with: .color(isPinching ? .yellow : .mint),
-                        lineWidth: isPinching ? 5 : 3.5
+                        with: .color(.mint),
+                        lineWidth: 3.5
                     )
-                    if isPinching {
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)),
-                            with: .color(.yellow)
-                        )
-                    }
                 }
             }
         }
