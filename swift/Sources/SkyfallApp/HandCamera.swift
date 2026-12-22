@@ -9,10 +9,21 @@ struct HandFrame: Sendable {
     let points: [Joint: CGPoint]
     let timestamp: Double
     var tip: CGPoint? { points[.indexTip] }
+
     var palmScale: CGFloat? {
-        guard let wrist = points[.wrist], let knuckle = points[.middleMCP] else { return nil }
-        let length = distance(wrist, knuckle)
-        return length > 28 ? length : nil
+        if let wrist = points[.wrist], let knuckle = points[.middleMCP] {
+            let length = distance(wrist, knuckle)
+            if length > 24 { return length }
+        }
+        if let base = points[.indexMCP], let middle = points[.indexPIP] {
+            let segment = distance(base, middle)
+            if segment >= 12 { return segment * 2.3 }
+        }
+        if let base = points[.middleMCP], let middle = points[.middlePIP] {
+            let segment = distance(base, middle)
+            if segment >= 12 { return segment * 2.1 }
+        }
+        return nil
     }
 
     private func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
@@ -21,12 +32,35 @@ struct HandFrame: Sendable {
 
     func pinchRatio(recentPalm: CGFloat?) -> CGFloat? {
         guard let tip, let thumb = points[.thumbTip] else { return nil }
-        let gap = distance(thumb, tip)
-        if let scale = palmScale ?? recentPalm { return gap / scale }
-        // The wrist can leave the image before the finger joints on low targets.
-        guard let base = points[.indexMCP], let middle = points[.indexPIP] else { return nil }
-        let segment = distance(base, middle)
-        return segment >= 14 ? gap / (segment * 2.3) : nil
+        guard let scale = palmScale ?? recentPalm, scale > 10 else { return nil }
+        return distance(thumb, tip) / scale
+    }
+
+    func middlePinchRatio(recentPalm: CGFloat?) -> CGFloat? {
+        guard let mid = points[.middleTip], let thumb = points[.thumbTip] else { return nil }
+        guard let scale = palmScale ?? recentPalm, scale > 10 else { return nil }
+        return distance(thumb, mid) / scale
+    }
+
+    /// Two-finger scroll pose: index + middle extended upward, ring + little curled down.
+    var twoFingerScrollAnchor: CGPoint? {
+        guard let iTip = points[.indexTip], let iPIP = points[.indexPIP],
+              let mTip = points[.middleTip], let mPIP = points[.middlePIP],
+              let rTip = points[.ringTip], let rPIP = points[.ringPIP] else { return nil }
+        let indexUp = (iPIP.y - iTip.y) > 0.038
+        let middleUp = (mPIP.y - mTip.y) > 0.038
+        let ringCurled = rTip.y >= rPIP.y - 0.012
+        let littleCurled: Bool
+        if let lTip = points[.littleTip], let lPIP = points[.littlePIP] {
+            littleCurled = lTip.y >= lPIP.y - 0.012
+        } else {
+            littleCurled = true
+        }
+        guard indexUp, middleUp, ringCurled, littleCurled else { return nil }
+        // Fingers relatively close together (peace/scroll gesture)
+        let fingerGap = hypot(iTip.x - mTip.x, iTip.y - mTip.y)
+        guard fingerGap < 0.14 else { return nil }
+        return CGPoint(x: (iTip.x + mTip.x) * 0.5, y: (iTip.y + mTip.y) * 0.5)
     }
 }
 
@@ -85,7 +119,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard let deliver, now - lastFrame >= 0.06,
+        // ~30 FPS for responsive cursor & gesture tracking
+        guard let deliver, now - lastFrame >= 0.032,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
         lastFrame = now
         let mirrored = CIImage(cvPixelBuffer: buffer).oriented(.upMirrored)
@@ -94,7 +129,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         let handler = VNImageRequestHandler(cgImage: image)
         if (try? handler.perform([hands])) != nil,
            let joints = try? hands.results?.first?.recognizedPoints(.all) {
-            for (key, joint) in joints where joint.confidence >= 0.45 &&
+            for (key, joint) in joints where joint.confidence >= 0.35 &&
                 (0...1).contains(joint.x) && (0...1).contains(joint.y) {
                 points[key] = CGPoint(x: joint.x, y: 1 - joint.y)
             }

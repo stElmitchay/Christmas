@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import ApplicationServices
 import Vision
 
 enum WorkspaceApp: String, CaseIterable {
@@ -34,13 +35,26 @@ enum WorkspaceApp: String, CaseIterable {
 final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var frame: HandFrame?
     @Published private(set) var running = false
-    @Published private(set) var status = "Camera off"
+    @Published private(set) var status = "Starting camera…"
     @Published private(set) var selected: WorkspaceApp?
     @Published private(set) var hover: WorkspaceApp?
     @Published var assistantStarted = false
-    @Published var pinchToOpen = false {
+    /// Always on by default so pinching opens apps and controls the Mac immediately.
+    @Published var pinchToOpen = true {
         didSet { pinch = PinchSelector() }
     }
+    /// Always on by default: controls real macOS cursor, click, drag & 2-finger scroll in ANY app.
+    @Published var airControlEnabled = true {
+        didSet {
+            if !airControlEnabled {
+                airControl.reset()
+                airOverlay.hide()
+            }
+        }
+    }
+    @Published private(set) var accessibilityGranted: Bool = AXIsProcessTrusted() || CGPreflightPostEventAccess()
+    @Published private(set) var airSnapshot = AirControlSnapshot()
+    @Published private(set) var currentPinchRatio: CGFloat?
     @Published private(set) var opening = false
     @Published private(set) var result: String?
     @Published private(set) var page = WorkspacePage.apps
@@ -76,14 +90,16 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     let veil = DisplayVeil()
     private let speaker = LocalBriefingSpeaker()
+    private let airControl = HandControlEngine()
+    private let airOverlay = AirControlOverlay()
+    private var returnDetector = ReturnGesture()
     private var palm: (scale: CGFloat, time: Double)?
-    private var stroke = BrowserStroke()
     private var swipe = PageSwipe()
     private let camera = HandCamera()
-    private let beacon = ReturnBeacon()
-    private var launchedPID: pid_t?
     private var recallAfter = 0.0
     private var inputAfter = 0.0
+    private var lastAccessCheck = 0.0
+    private var userStoppedCamera = false
     private var window: NSWindow?
     private var generation = 0
     private var pinch = PinchSelector()
@@ -99,20 +115,36 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         return manualSequence
     }
 
-    private func recall() {
-        guard running, let launchedPID,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == launchedPID else { return }
-        beacon.hide()
+    func refreshAccessibility() {
+        accessibilityGranted = AXIsProcessTrusted() || CGPreflightPostEventAccess()
+    }
+
+    func requestAccessibilityPermission() {
+        // Trigger native macOS Accessibility trust prompt without referencing non-Sendable C globals.
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+        if let url = URL(string: "x-apple.systemsettings:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+        refreshAccessibility()
+        result = "Toggle Christmas ON in Privacy & Security → Accessibility for system-wide click & scroll"
+    }
+
+    private func recallFromBackground() {
+        airControl.reset()
+        airOverlay.hide()
+        returnDetector = ReturnGesture()
         recallAfter = ProcessInfo.processInfo.systemUptime + 1.2
         interruptAssistant()
         show()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        beacon.hide()
-        stroke = BrowserStroke()
-        launchedPID = nil
-        inputAfter = ProcessInfo.processInfo.systemUptime + 0.35
+        airControl.reset()
+        airOverlay.hide()
+        returnDetector = ReturnGesture()
+        refreshAccessibility()
+        inputAfter = ProcessInfo.processInfo.systemUptime + 0.25
         pinch = PinchSelector()
     }
 
@@ -138,7 +170,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                     )
                     _ = self.router.ingest(event, now: now)
                 }
-                self.inputAfter = now + 0.6
+                self.inputAfter = now + 0.5
                 self.result = "Displays restored"
                 self.show()
             }
@@ -150,8 +182,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                     at: ProcessInfo.processInfo.systemUptime
                 )
             }
-            beacon.recall = { [weak self] in self?.recall() }
-            beacon.stop = { [weak self] in self?.emergencyStop() }
+            airOverlay.onOpenChristmas = { [weak self] in self?.recallFromBackground() }
+            airOverlay.onRequestAccessibility = { [weak self] in self?.requestAccessibilityPermission() }
+            airOverlay.onStop = { [weak self] in self?.emergencyStop() }
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.title = "Christmas"
             panel.isReleasedWhenClosed = false
@@ -165,41 +198,52 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        refreshAccessibility()
+        // Auto-start camera so hands-free control works immediately on launch
+        if !running && !userStoppedCamera && !veil.active {
+            start()
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
         swipe = PageSwipe()
         pinch = PinchSelector()
-        palm = nil
         hover = nil
     }
 
-    func windowWillClose(_ notification: Notification) { stop() }
-    func windowDidMiniaturize(_ notification: Notification) { stop() }
+    // Keep Air Control running in background when window is minimized or closed;
+    // explicit Stop / Stop camera / ⇧⌘⎋ halts capture cleanly.
+    func windowWillClose(_ notification: Notification) {
+        if !airControlEnabled { stop(userInitiated: false) }
+    }
 
-    func stop() {
-        beacon.hide()
-        stroke = BrowserStroke()
-        launchedPID = nil
+    func windowDidMiniaturize(_ notification: Notification) {
+        if !airControlEnabled { stop(userInitiated: false) }
+    }
+
+    func stop(userInitiated: Bool = true) {
+        if userInitiated { userStoppedCamera = true }
+        airControl.reset()
+        airOverlay.hide()
+        returnDetector = ReturnGesture()
         swipe = PageSwipe()
         generation += 1
         watchdog?.cancel()
         camera.stop()
         running = false
         frame = nil
+        currentPinchRatio = nil
         pinch = PinchSelector()
         selected = nil
-        result = nil
         palm = nil
-        pinchToOpen = false
         hover = nil
-        status = "Camera off"
+        status = "Camera paused"
         if !replayRunning && !officeReplayRunning && !crossRoomRunning {
             evidenceMode = .unverified
         }
     }
 
-    /// Independent emergency stop: halts camera, replays, briefings, armed room controls and assistant.
+    /// Independent emergency stop: halts camera, Air Control, replays, briefings, armed room controls and assistant.
     /// Deliberately preserves any active Ghost Shield veil until owner restoration.
     func emergencyStop() {
         replayTask?.cancel()
@@ -213,7 +257,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         crossRoomRunning = false
         armedUntil = nil
         speaker.stop()
-        stop()
+        stop(userInitiated: true)
         interruptAssistant()
         let now = ProcessInfo.processInfo.systemUptime
         let event = ChristmasEvent(
@@ -472,7 +516,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             armedUntil = nil
             speaker.stop()
             interruptAssistant()
-            stop()
+            stop(userInitiated: false)
             evidenceMode = mode
             veil.cover(mode: mode, reason: reason, leadTime: leadTime)
             result = "\(reason) (\(mode.rawValue))"
@@ -481,7 +525,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         case .stopAutomation:
             speaker.stop()
             armedUntil = nil
-            stop()
+            stop(userInitiated: true)
             interruptAssistant()
         case let .executeRoomPreset(preset, mode):
             armedUntil = nil
@@ -508,10 +552,11 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    // MARK: Camera & gesture workspace (Scene 3)
+    // MARK: Camera & System-Wide Air Control (Scene 3)
 
     func start() {
         guard !running else { return }
+        userStoppedCamera = false
         router.resumeFromStopped()
         running = true
         evidenceMode = .live
@@ -521,14 +566,14 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             let granted = await AVCaptureDevice.requestAccess(for: .video)
             guard let self, id == self.generation else { return }
             guard granted else {
-                self.stop()
+                self.stop(userInitiated: false)
                 self.status = "Allow camera access in System Settings"
                 return
             }
             self.camera.start { [weak self] sample in
                 guard let self, id == self.generation else { return }
                 guard let sample else {
-                    self.stop()
+                    self.stop(userInitiated: false)
                     self.status = "Camera unavailable"
                     return
                 }
@@ -538,9 +583,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 try? await Task.sleep(for: .seconds(5))
                 while !Task.isCancelled, let self, id == self.generation {
                     guard let sample = self.frame,
-                          ProcessInfo.processInfo.systemUptime - sample.timestamp < 2 else {
-                        self.stop()
-                        self.status = "Camera stalled · try again"
+                          ProcessInfo.processInfo.systemUptime - sample.timestamp < 2.5 else {
+                        self.stop(userInitiated: false)
+                        self.status = "Camera stalled · click Resume"
                         return
                     }
                     try? await Task.sleep(for: .seconds(1))
@@ -553,7 +598,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         guard !veil.active, !opening else { return }
         page = destination
         pinch = PinchSelector()
-        inputAfter = ProcessInfo.processInfo.systemUptime + 0.4
+        inputAfter = ProcessInfo.processInfo.systemUptime + 0.3
         selected = nil
         hover = nil
         result = nil
@@ -589,7 +634,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func select(_ app: WorkspaceApp, open: Bool) {
-        guard page.isCardGrid, !opening, !veil.active, window?.isKeyWindow == true else { return }
+        guard page.isCardGrid, !opening, !veil.active else { return }
         selected = app
         pinch = PinchSelector()
         result = nil
@@ -603,75 +648,126 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         let id = generation
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { [weak self] launched, error in
-            let pid = launched?.processIdentifier
-            let success = error == nil && launched?.bundleIdentifier != nil && launched?.bundleIdentifier == Bundle(url: url)?.bundleIdentifier
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { [weak self] _, error in
+            let success = error == nil
             Task { @MainActor in
                 guard let self else { return }
                 self.opening = false
                 guard self.generation == id else { return }
                 if success && self.running {
-                    self.launchedPID = pid
-                    self.recallAfter = ProcessInfo.processInfo.systemUptime + 0.55
+                    self.recallAfter = ProcessInfo.processInfo.systemUptime + 0.65
                 }
-                self.result = success ? "Opened " + title : "Could not open " + title
+                self.result = success ? "Opened " + title + " · Air Control active" : "Could not open " + title
             }
         }
     }
 
     private func update(_ sample: HandFrame) {
-        guard ProcessInfo.processInfo.systemUptime - sample.timestamp < 0.5 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - sample.timestamp < 0.45 else { return }
+        if now - lastAccessCheck >= 1.0 {
+            lastAccessCheck = now
+            refreshAccessibility()
+        }
         frame = sample
-        guard window?.isKeyWindow == true && NSApp.isActive else {
-            if let launchedPID, sample.timestamp >= recallAfter,
-               NSWorkspace.shared.frontmostApplication?.processIdentifier == launchedPID {
-                status = "Hold up an open hand to return"
-                if pinchToOpen, assistantStarted, !veil.active,
-                   NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Safari",
-                   let command = stroke.command(sample) { browserCommand(command) }
-                beacon.observe(sample, screen: window?.screen)
-            } else {
-                beacon.hide()
-                status = "Gestures paused"
+
+        if let scale = sample.palmScale { palm = (scale, sample.timestamp) }
+        if let palm, sample.timestamp - palm.time > 0.9 { self.palm = nil }
+
+        let ratio = sample.pinchRatio(recentPalm: palm?.scale)
+        let middleRatio = sample.middlePinchRatio(recentPalm: palm?.scale)
+        let scrollAnchor = sample.twoFingerScrollAnchor
+        currentPinchRatio = ratio
+
+        let screenBounds = CGDisplayBounds(CGMainDisplayID())
+        let isForeground = (window?.isKeyWindow == true && NSApp.isActive)
+
+        // OUTSIDE CHRISTMAS WINDOW: Full system-wide Air Control (cursor, click, double-click, drag, right-click, 2-finger scroll)
+        guard isForeground else {
+            guard airControlEnabled, !veil.active else {
+                airOverlay.hide()
+                status = "Air Control paused"
+                return
             }
+
+            // Open-hand hold recalls Christmas overlay from any app
+            let returnProgress: Double
+            if sample.timestamp >= recallAfter {
+                returnProgress = returnDetector.update(sample.openHandCenter, at: sample.timestamp)
+                if returnProgress >= 1.0 {
+                    recallFromBackground()
+                    return
+                }
+            } else {
+                returnProgress = 0
+            }
+
+            // While holding open hand to return, freeze cursor movement so nothing clicks accidentally
+            let postEvents = returnProgress < 0.25
+            let snap = airControl.process(
+                tip: sample.tip,
+                pinchRatio: ratio,
+                middlePinchRatio: middleRatio,
+                scrollAnchor: scrollAnchor,
+                time: sample.timestamp,
+                screenBounds: screenBounds,
+                postSystemEvents: postEvents
+            )
+            airSnapshot = snap
+            airOverlay.update(snap, returnProgress: returnProgress, showOutsideApp: true)
+            status = "Air Control · \(snap.mode.rawValue)"
             return
         }
-        beacon.hide()
+
+        // INSIDE CHRISTMAS WINDOW
+        airOverlay.hide()
         guard sample.timestamp >= inputAfter else { return }
+
+        // Open-hand sideways swipe switches pages
         if swipe.accept(center: sample.openHandCenter, time: sample.timestamp) {
             let pages = WorkspacePage.allCases
             let index = pages.firstIndex(of: page) ?? 0
             switchPage(pages[(index + swipe.direction + pages.count) % pages.count])
             return
         }
-        guard page.isCardGrid else {
-            hover = nil
-            status = "Swipe open hand to switch scenes"
-            return
-        }
-        let target = WorkspaceApp.allCases.first { app in
-            guard let tip = sample.tip else { return false }
-            return abs(tip.x - app.anchor.x) < 0.115 && abs(tip.y - app.anchor.y) < 0.145
-        }
-        if let scale = sample.palmScale { palm = (scale, sample.timestamp) }
-        if let palm, sample.timestamp - palm.time > 0.8 { self.palm = nil }
-        let ratio = sample.pinchRatio(recentPalm: palm?.scale)
-        if let app = pinch.update(time: sample.timestamp, tip: sample.tip, ratio: ratio, target: target) {
-            select(app, open: pinchToOpen)
-            if running { status = "Selected " + label(app) }
-            return
-        }
-        hover = pinch.locked ?? target
-        if let app = pinch.locked {
-            status = "Pinching " + label(app)
-        } else if ratio == nil {
-            status = "Show thumb and index finger"
-        } else if !pinch.ready {
-            status = "Open fingers to rearm"
-        } else if let target {
-            status = "Pinch for " + label(target)
+
+        // On card pages: snappy direct pinch opens/runs immediately!
+        if page.isCardGrid {
+            let target = WorkspaceApp.allCases.first { app in
+                guard let tip = sample.tip else { return false }
+                return abs(tip.x - app.anchor.x) < 0.145 && abs(tip.y - app.anchor.y) < 0.175
+            }
+            if let app = pinch.update(time: sample.timestamp, tip: sample.tip, ratio: ratio, target: target) {
+                select(app, open: pinchToOpen)
+                if running { status = "Opened " + label(app) }
+                return
+            }
+            hover = pinch.locked ?? target
+            if let app = pinch.locked {
+                status = "Pinching " + label(app)
+            } else if ratio == nil {
+                status = "Show your hand · point & pinch"
+            } else if let target {
+                status = "Pinch to open " + label(target)
+            } else if scrollAnchor != nil {
+                status = "2-finger scroll ready (switch to any app)"
+            } else {
+                status = "Point at a card or switch apps for Air Control"
+            }
         } else {
-            status = "Point at a card"
+            // On Office / Room tabs, Air Control can still drive cursor & clicks inside the window!
+            let snap = airControl.process(
+                tip: sample.tip,
+                pinchRatio: ratio,
+                middlePinchRatio: middleRatio,
+                scrollAnchor: scrollAnchor,
+                time: sample.timestamp,
+                screenBounds: screenBounds,
+                postSystemEvents: airControlEnabled && accessibilityGranted
+            )
+            airSnapshot = snap
+            hover = nil
+            status = "Air Control · \(snap.mode.rawValue)"
         }
     }
 }
@@ -679,6 +775,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 struct HandOverlay: View {
     let frame: HandFrame
     let showMap: Bool
+    let pinchRatio: CGFloat?
+
     private static let chains: [[HandFrame.Joint]] = [
         [.wrist, .thumbCMC, .thumbMP, .thumbIP, .thumbTip],
         [.wrist, .indexMCP, .indexPIP, .indexDIP, .indexTip],
@@ -699,13 +797,36 @@ struct HandOverlay: View {
                     }
                 }
             }
-            if showMap { context.stroke(lines, with: .color(.mint), lineWidth: 2) }
+            if showMap { context.stroke(lines, with: .color(.mint.opacity(0.85)), lineWidth: 2) }
+
+            let isPinching = (pinchRatio ?? 1.0) <= 0.38
+            if let thumb = points[.thumbTip], let index = points[.indexTip] {
+                var pinchLine = Path()
+                pinchLine.move(to: thumb)
+                pinchLine.addLine(to: index)
+                context.stroke(
+                    pinchLine,
+                    with: .color(isPinching ? .yellow : .mint.opacity(0.6)),
+                    lineWidth: isPinching ? 4 : 2
+                )
+            }
+
             for (key, p) in points {
-                if !showMap && key != .indexTip { continue }
-                context.fill(Path(ellipseIn: CGRect(x: p.x-3, y: p.y-3, width: 6, height: 6)), with: .color(.white))
+                if !showMap && key != .indexTip && key != .thumbTip { continue }
+                context.fill(Path(ellipseIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)), with: .color(.white))
                 if key == .indexTip {
-                    context.stroke(Path(ellipseIn: CGRect(x: p.x-15, y: p.y-15, width: 30, height: 30)),
-                                   with: .color(.mint), lineWidth: 4)
+                    let ringSize: CGFloat = isPinching ? 22 : 32
+                    context.stroke(
+                        Path(ellipseIn: CGRect(x: p.x - ringSize / 2, y: p.y - ringSize / 2, width: ringSize, height: ringSize)),
+                        with: .color(isPinching ? .yellow : .mint),
+                        lineWidth: isPinching ? 5 : 3.5
+                    )
+                    if isPinching {
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)),
+                            with: .color(.yellow)
+                        )
+                    }
                 }
             }
         }

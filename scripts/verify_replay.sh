@@ -281,15 +281,90 @@ do {
           "Scene 4: Repeat signal denied after auto-disarm")
 }
 
+// 8. Scene 3 · System-wide Air Control (move, click, double-click, drag, right-click, 2-finger scroll)
+do {
+    final class RecordingPoster: AirInputPosting {
+        var isTrusted: Bool = true
+        var moves: [CGPoint] = []
+        var downs: [(CGPoint, Int64)] = []
+        var drags: [CGPoint] = []
+        var ups: [(CGPoint, Int64)] = []
+        var rightClicks: [CGPoint] = []
+        var scrolls: [(Int32, Int32)] = []
+
+        func moveCursor(to point: CGPoint) { moves.append(point) }
+        func leftDown(at point: CGPoint, clickCount: Int64) { downs.append((point, clickCount)) }
+        func leftDragged(to point: CGPoint) { drags.append(point) }
+        func leftUp(at point: CGPoint, clickCount: Int64) { ups.append((point, clickCount)) }
+        func rightClick(at point: CGPoint) { rightClicks.append(point) }
+        func scroll(dx: Int32, dy: Int32, at point: CGPoint) { scrolls.append((dx, dy)) }
+    }
+
+    let poster = RecordingPoster()
+    let engine = HandControlEngine(poster: poster)
+    let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+    // Move cursor
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.7, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.0, screenBounds: screen, postSystemEvents: true)
+    check(poster.moves.count == 1 && abs(poster.moves[0].x - 720) < 1 && abs(poster.moves[0].y - 450) < 1,
+          "Scene 3: Air Control maps center hand point to center screen cursor")
+
+    // Quick pinch -> click + release
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.05, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.65, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.15, screenBounds: screen, postSystemEvents: true)
+    check(poster.downs.count == 1 && poster.downs[0].1 == 1 && poster.ups.count == 1,
+          "Scene 3: Quick pinch posts leftMouseDown + leftMouseUp click")
+
+    // Second quick pinch within 0.45s -> double-click
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.30, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.65, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 1.38, screenBounds: screen, postSystemEvents: true)
+    check(poster.downs.count == 2 && poster.downs[1].1 == 2,
+          "Scene 3: Rapid second pinch posts double-click (clickCount=2)")
+
+    // Hold pinch and move -> drag
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 2.0, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.65, y: 0.55), pinchRatio: 0.30, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 2.35, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.65, y: 0.55), pinchRatio: 0.65, middlePinchRatio: 0.8,
+                       scrollAnchor: nil, time: 2.45, screenBounds: screen, postSystemEvents: true)
+    check(!poster.drags.isEmpty && poster.ups.count == 3,
+          "Scene 3: Pinch-and-hold movement posts leftMouseDragged and releases on open")
+
+    // Thumb + middle pinch -> right-click
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.65, middlePinchRatio: 0.25,
+                       scrollAnchor: nil, time: 3.0, screenBounds: screen, postSystemEvents: true)
+    check(poster.rightClicks.count == 1,
+          "Scene 3: Thumb + middle pinch posts right-click")
+
+    // Two-finger vertical move -> smooth pixel scroll
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.5), pinchRatio: 0.70, middlePinchRatio: 0.70,
+                       scrollAnchor: CGPoint(x: 0.5, y: 0.5), time: 4.0, screenBounds: screen, postSystemEvents: true)
+    _ = engine.process(tip: CGPoint(x: 0.5, y: 0.42), pinchRatio: 0.70, middlePinchRatio: 0.70,
+                       scrollAnchor: CGPoint(x: 0.5, y: 0.42), time: 4.06, screenBounds: screen, postSystemEvents: true)
+    check(poster.scrolls.count == 1 && poster.scrolls[0].1 < 0,
+          "Scene 3: Two-finger vertical motion posts smooth pixel scroll events")
+}
+
 print("==> Summary: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
 SWIFT
 
+sed -n '/^final class OverlayPanel:/,/^}/p; /^final class EventForwardingHostingView/,/^}/p' "$src/App.swift" > "$tmp/panel_stub.swift"
+{ echo 'import AppKit'; echo 'import SwiftUI'; cat "$tmp/panel_stub.swift"; } > "$tmp/panel_stub_imports.swift"
+
 swiftc -swift-version 6 \
     -module-cache-path /tmp/christmas-clang-cache \
+    "$tmp/panel_stub_imports.swift" \
     "$src/ChristmasPolicy.swift" \
     "$src/OfficeIntelligence.swift" \
     "$src/CrossRoomControl.swift" \
+    "$src/HandControlEngine.swift" \
     "$tmp/main.swift" \
     -o "$tmp/verify_replay"
 

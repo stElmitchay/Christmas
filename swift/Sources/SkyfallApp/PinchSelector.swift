@@ -1,52 +1,78 @@
 import Foundation
 
-/// Times are monotonic seconds. Distances are relative to the visible palm.
+/// Snappy, forgiving pinch selector for launcher cards.
+/// Times are monotonic seconds; ratios are thumb-index distance divided by palm scale.
 struct PinchSelector {
     private var lastSeen: Double?
-    private var releaseStart: Double?
     private var aimedAt: (app: WorkspaceApp, time: Double)?
     private var hold: (app: WorkspaceApp, start: Double)?
-    private(set) var ready = false
+    private var cooldownUntil: Double = 0
+    private(set) var ready = true
     private(set) var progress = 0.0
     var locked: WorkspaceApp? { hold?.app }
 
     mutating func update(time: Double, tip: CGPoint?, ratio: CGFloat?,
                          target: WorkspaceApp?) -> WorkspaceApp? {
-        if let lastSeen, time - lastSeen > 0.24 || time <= lastSeen {
-            self = PinchSelector()
-        }
-        guard let tip, let ratio, ratio.isFinite else { return nil }
-        lastSeen = time
-
-        if ratio >= 0.56 {
+        if let lastSeen, time - lastSeen > 0.35 || time <= lastSeen {
             hold = nil
             progress = 0
-            if releaseStart == nil { releaseStart = time }
-            if let releaseStart, time - releaseStart >= 0.05 { ready = true }
-        } else {
-            releaseStart = nil
+            aimedAt = nil
+            ready = true
         }
-        guard ready else { return nil }
-        if let target, hold == nil, ratio > 0.38 { aimedAt = (target, time) }
-
-        if hold == nil, ratio <= 0.38 {
-            guard let aimedAt, time - aimedAt.time <= 0.18 else {
-                self = PinchSelector()
-                return nil
-            }
-            hold = (aimedAt.app, time)
-        }
-        guard let hold else { return nil }
-        let center = hold.app.anchor
-        guard abs(tip.x - center.x) <= 0.19, abs(tip.y - center.y) <= 0.24 else {
-            self = PinchSelector()
+        guard let tip, let ratio, ratio.isFinite else {
+            progress = 0
             return nil
         }
-        // Allow small fluctuations while closing. Never finish on a missing or opening sample.
-        guard ratio < 0.48 else { return nil }
-        progress = min(1, (time - hold.start) / 0.12)
+        lastSeen = time
+
+        // Fast rearm as soon as fingers open past 0.45
+        if ratio >= 0.45 {
+            hold = nil
+            progress = 0
+            ready = true
+        }
+        guard ready, time >= cooldownUntil else { return nil }
+
+        // Track whichever card the pointer is hovering over (even as fingers start closing)
+        if let target, hold == nil {
+            aimedAt = (target, time)
+        }
+
+        // Start pinch confirmation when thumb-index ratio dips below 0.38
+        if hold == nil, ratio <= 0.38 {
+            let chosen: WorkspaceApp?
+            if let target {
+                chosen = target
+            } else if let aimedAt, time - aimedAt.time <= 0.30 {
+                chosen = aimedAt.app
+            } else {
+                chosen = nil
+            }
+            guard let chosen else { return nil }
+            hold = (chosen, time)
+        }
+
+        guard let hold else { return nil }
+        let center = hold.app.anchor
+        guard abs(tip.x - center.x) <= 0.24, abs(tip.y - center.y) <= 0.28 else {
+            self.hold = nil
+            progress = 0
+            return nil
+        }
+        guard ratio < 0.46 else {
+            self.hold = nil
+            progress = 0
+            return nil
+        }
+        // Snappy 55ms (2 frames at 30fps) confirm
+        progress = min(1, (time - hold.start) / 0.055)
         guard progress >= 1 else { return nil }
-        self = PinchSelector()
-        return hold.app
+        let fired = hold.app
+        self.hold = nil
+        aimedAt = nil
+        progress = 0
+        ready = false
+        cooldownUntil = time + 0.35
+        return fired
     }
 }

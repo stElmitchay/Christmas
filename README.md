@@ -23,7 +23,15 @@ bash scripts/build_app.sh --release
 open build/Christmas.app
 ```
 
-The camera and assistant start off. Click a card, or start the camera, show an open hand, point at a card and pinch until the checkmark appears. Release between gestures. Enable Pinch to open/run to act on pinches across all pages. Clicks always act directly. Stop camera to reset the switch.
+The camera, Pinch to open and system-wide Air Control start enabled on launch so hands-free control works immediately. Point at any card and pinch to open or run it. When you switch to any other Mac app (Safari, Notes, Finder, etc.), Air Control stays active with a glowing reticle and floating HUD chip:
+
+- **Point (index finger)** — moves the macOS cursor smoothly across the screen (One-Euro filtered with pre-pinch freeze so closing fingers does not slip off targets).
+- **Pinch (thumb + index)** — quick pinch clicks, double-pinch double-clicks, pinch-and-hold drags windows/sliders/text.
+- **Two-finger scroll (index + middle up, ring + pinky curled)** — continuous smooth pixel scrolling inside any app.
+- **Thumb + middle pinch** — right-clicks at the cursor.
+- **Hold an open hand up (~0.7s)** — brings Christmas back to the front.
+
+System-wide clicks and scrolling require macOS Accessibility permission for Christmas (click **Enable Mac Control** in the top banner if prompted). Press **Shift-Command-Escape** or click **Stop** at any time to halt camera and Air Control independently.
 
 Swipe an upright open hand sideways across the centre or use the tabs.
 

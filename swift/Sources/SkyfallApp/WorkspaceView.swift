@@ -8,7 +8,7 @@ struct WorkspaceView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: "snowflake").foregroundStyle(frost).font(.title2)
                 Text("Christmas").font(.title2.weight(.semibold))
@@ -24,14 +24,36 @@ struct WorkspaceView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.orange)
-                .help("Independent emergency stop (⇧⌘⎋). Halts camera, replay, briefing and automation while keeping an active Ghost Shield veil.")
+                .help("Independent emergency stop (⇧⌘⎋). Halts camera, Air Control, replay and automation while keeping an active Ghost Shield veil.")
                 Button {
-                    if workspace.running { workspace.stop() } else { workspace.start() }
+                    if workspace.running { workspace.stop(userInitiated: true) } else { workspace.start() }
                 } label: {
-                    Label(workspace.running ? "Stop camera" : "Start camera",
-                          systemImage: workspace.running ? "video.slash.fill" : "video.fill")
+                    Label(workspace.running ? "Pause camera" : "Resume camera",
+                          systemImage: workspace.running ? "video.fill" : "video.slash.fill")
                 }.buttonStyle(.borderedProminent).tint(.teal)
             }.controlSize(.large)
+
+            // Prominent 1-click Accessibility setup banner if macOS hasn't granted event control yet
+            if !workspace.accessibilityGranted {
+                HStack(spacing: 10) {
+                    Image(systemName: "hand.tap.fill").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Enable Mac Control so your hand can move the cursor, click, drag and scroll inside ANY app")
+                            .font(.callout.weight(.semibold))
+                        Text("macOS requires Accessibility permission for Christmas to click & scroll inside Safari, Notes, Finder, etc.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Enable Mac Control") {
+                        workspace.requestAccessibilityPermission()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                }
+                .padding(10)
+                .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(.orange.opacity(0.45)))
+            }
 
             GeometryReader { geo in
                 let size = geo.size
@@ -40,7 +62,7 @@ struct WorkspaceView: View {
                     if workspace.page.isCardGrid {
                         if let frame = workspace.frame {
                             Image(decorative: frame.image, scale: 1).resizable()
-                            LinearGradient(colors: [.black.opacity(0.58), .clear, .clear, .black.opacity(0.7)],
+                            LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.72)],
                                            startPoint: .top, endPoint: .bottom)
                         } else { idle }
                         chrome
@@ -58,7 +80,8 @@ struct WorkspaceView: View {
                             .position(x: size.width * app.anchor.x, y: size.height * app.anchor.y)
                         }
                         if let frame = workspace.frame {
-                            HandOverlay(frame: frame, showMap: workspace.handMap).allowsHitTesting(false)
+                            HandOverlay(frame: frame, showMap: workspace.handMap, pinchRatio: workspace.currentPinchRatio)
+                                .allowsHitTesting(false)
                         }
                     } else if workspace.page == .office {
                         VStack(spacing: 0) {
@@ -95,14 +118,19 @@ struct WorkspaceView: View {
                     Text(hint).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if workspace.page.isCardGrid {
-                    Toggle(workspace.desk || workspace.page == .audio ? "Pinch to run" : "Pinch to open", isOn: $workspace.pinchToOpen)
+                HStack(spacing: 14) {
+                    Toggle("Air Control", isOn: $workspace.airControlEnabled)
                         .toggleStyle(.switch).tint(.teal)
-                        .help("Enables app launches, Safari gestures, audio and desk actions. Stops when the camera stops.")
+                        .help("Move the Mac cursor, pinch to click/drag, 2 fingers to scroll, and thumb+middle to right-click inside ANY app.")
+                    if workspace.page.isCardGrid {
+                        Toggle("Pinch to open", isOn: $workspace.pinchToOpen)
+                            .toggleStyle(.switch).tint(.teal)
+                            .help("Pinching a card immediately opens or runs it.")
+                    }
                 }
             }
         }
-        .padding(16).frame(minWidth: 720, minHeight: 640)
+        .padding(16).frame(minWidth: 740, minHeight: 660)
         .background(night).preferredColorScheme(.dark)
     }
 
@@ -110,15 +138,22 @@ struct WorkspaceView: View {
         switch workspace.page {
         case .office: "Office intelligence · anonymous tracking & walk-up briefing"
         case .room: "Cross-room signal · armed presets & stretch rejection"
-        default: "Point at a card and pinch"
+        default: "Pinch any card to open · switch apps for system-wide Air Control"
         }
     }
 
     private var policyBadge: some View {
         HStack(spacing: 6) {
+            Circle()
+                .fill(workspace.accessibilityGranted ? frost : .orange)
+                .frame(width: 7, height: 7)
+            Text(workspace.accessibilityGranted ? "AIR CONTROL" : "NEEDS ACCESSIBILITY")
+                .font(.caption2.monospaced().weight(.bold))
+                .foregroundStyle(workspace.accessibilityGranted ? frost : .orange)
+            Text("·").foregroundStyle(.secondary)
             Text(workspace.router.state.rawValue.uppercased())
                 .font(.caption2.monospaced().weight(.bold))
-                .foregroundStyle(workspace.router.state == .stopped ? .orange : frost)
+                .foregroundStyle(workspace.router.state == .stopped ? .orange : .white)
             Text("·").foregroundStyle(.secondary)
             Text(workspace.evidenceMode.rawValue)
                 .font(.caption2.monospaced().weight(.semibold))
@@ -194,11 +229,7 @@ struct WorkspaceView: View {
         if workspace.page == .room {
             return "Arm locally before triggering. Ordinary stretches and cropped frames are ignored; external devices stay simulated."
         }
-        if !workspace.pinchToOpen { return "Pinch selects. Click to run, or turn on pinch actions." }
-        if workspace.page == .audio { return "System media keys require Accessibility access." }
-        if workspace.page == .work { return "Safari · two fingers for scroll and tabs with assistant on." }
-        return workspace.desk ? "Shield stops the camera. Click Restore displays to return. Stop keeps active veil."
-            : "Hold your open hand up in the launched app to return."
+        return "In any other app: point to move cursor · pinch to click/drag · 2 fingers to scroll · thumb+middle right-click · hold open hand to return."
     }
 
     private var backdrop: some View {
@@ -227,8 +258,8 @@ struct WorkspaceView: View {
                 Image(systemName: "snowflake").font(.system(size: 40, weight: .light))
                     .foregroundStyle(frost).shadow(color: frost, radius: 16)
             }.frame(width: 128, height: 128)
-            Text("Ready when you are").font(.title3.bold())
-            Text("Start the camera for gestures.\nVideo stays on this Mac.")
+            Text(workspace.running ? "Starting camera…" : "Camera paused").font(.title3.bold())
+            Text("Video stays on this Mac.\nPinch to click/drag · 2 fingers to scroll in any app.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
         }.offset(y: -16)
     }
@@ -251,7 +282,7 @@ struct WorkspaceView: View {
             }.shadow(radius: 3)
             Spacer()
             tabBar
-            Label("Swipe an open hand across the centre", systemImage: "arrow.left.and.right")
+            Label("Point & pinch to open · Switch apps for cursor, click, drag & 2-finger scroll", systemImage: "hand.point.up.left.fill")
                 .font(.caption.weight(.medium)).shadow(radius: 3)
         }.padding(16)
     }
@@ -298,7 +329,6 @@ private struct OfficeSceneView: View {
             }
 
             HStack(spacing: 12) {
-                // Anonymous floor map
                 VStack(alignment: .leading, spacing: 6) {
                     Text("ANONYMOUS FLOOR PATHS (NO IDENTIFICATION)")
                         .font(.caption2.monospaced().weight(.semibold))
@@ -306,14 +336,12 @@ private struct OfficeSceneView: View {
                     Canvas { context, size in
                         let sx = size.width / 6.0
                         let sy = size.height / 4.0
-                        // Desk zone [0..1.2, 0..1.2]
                         let deskRect = CGRect(x: 0, y: size.height - 1.2 * sy, width: 1.2 * sx, height: 1.2 * sy)
                         context.fill(Path(deskRect), with: .color(.teal.opacity(0.28)))
                         context.stroke(Path(deskRect), with: .color(frost.opacity(0.7)), lineWidth: 1)
                         context.draw(Text("DESK").font(.caption2.monospaced()).foregroundStyle(frost),
                                      at: CGPoint(x: deskRect.midX, y: deskRect.midY))
 
-                        // Meeting room [0.5..2.8, 2.4..3.8]
                         let meetRect = CGRect(x: 0.5 * sx, y: size.height - 3.8 * sy, width: 2.3 * sx, height: 1.4 * sy)
                         let meetColor: Color = !metrics.coverageKnown ? .orange : (metrics.meetingRoomOccupied == true ? .mint : .white)
                         context.fill(Path(meetRect), with: .color(meetColor.opacity(0.16)))
@@ -322,7 +350,6 @@ private struct OfficeSceneView: View {
                         context.draw(Text(meetLabel).font(.caption2.monospaced()).foregroundStyle(meetColor),
                                      at: CGPoint(x: meetRect.midX, y: meetRect.midY))
 
-                        // Doorway line at x = 5.0m
                         var door = Path()
                         door.move(to: CGPoint(x: 5.0 * sx, y: 0))
                         door.addLine(to: CGPoint(x: 5.0 * sx, y: size.height))
@@ -330,7 +357,6 @@ private struct OfficeSceneView: View {
                         context.draw(Text("DOOR").font(.caption2.monospaced()).foregroundStyle(.orange),
                                      at: CGPoint(x: 5.35 * sx, y: 14))
 
-                        // Anonymous trails & dots
                         for track in metrics.activeTracks {
                             var trailPath = Path()
                             for (idx, pt) in track.trail.enumerated() {
@@ -350,7 +376,6 @@ private struct OfficeSceneView: View {
                 }
                 .frame(maxWidth: .infinity)
 
-                // Live counts & status
                 VStack(alignment: .leading, spacing: 8) {
                     metricRow("Entries / Visits", "\(metrics.entries)")
                     metricRow("Exits", "\(metrics.exits)")
@@ -364,7 +389,6 @@ private struct OfficeSceneView: View {
                 .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
             }
 
-            // 15-minute bins & chronological forecast comparison
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("15-MIN ARRIVAL BINS (SYNTHETIC HISTORY · n=\(forecast.evalSampleCount) eval bins)")
@@ -444,7 +468,6 @@ private struct RoomSceneView: View {
             }
 
             HStack(spacing: 12) {
-                // Preset selector + local arming
                 VStack(alignment: .leading, spacing: 10) {
                     Text("1. SELECT & ARM ONE FIXED MAPPING (ONE-SHOT)")
                         .font(.caption2.monospaced().weight(.semibold))
@@ -469,7 +492,6 @@ private struct RoomSceneView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
 
-                // Mirrored simulated adapters
                 VStack(alignment: .leading, spacing: 8) {
                     Text("ADAPTER MIRROR")
                         .font(.caption2.monospaced().weight(.semibold))
@@ -494,7 +516,6 @@ private struct RoomSceneView: View {
                 .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
             }
 
-            // Synthetic pose replay controls
             VStack(alignment: .leading, spacing: 8) {
                 Text("2. SYNTHETIC POSE REPLAY (TORSO-NORMALIZED FILTER)")
                     .font(.caption2.monospaced().weight(.semibold))
@@ -516,7 +537,6 @@ private struct RoomSceneView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
 
-            // Recent policy receipts
             VStack(alignment: .leading, spacing: 6) {
                 Text("RECENT POLICY RECEIPTS")
                     .font(.caption2.monospaced().weight(.semibold))
