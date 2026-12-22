@@ -93,9 +93,11 @@ struct WorkspaceView: View {
                         }
                     } else if workspace.page == .office {
                         VStack(spacing: 0) {
-                            OfficeSceneView(workspace: workspace)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 14)
+                            ScrollView {
+                                OfficeSceneView(workspace: workspace, monitor: workspace.officeMonitor)
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, 14)
+                            }
                             Spacer(minLength: 6)
                             tabBar.padding(.bottom, 12)
                         }
@@ -286,7 +288,7 @@ struct WorkspaceView: View {
 
     private var hint: String {
         if workspace.page == .office {
-            return "Synthetic replay demonstrates doorway counts, occupancy, chronological forecasting and local spoken briefing."
+            return "Use one camera for a staged walk or select a second room camera. No video is saved."
         }
         if workspace.page == .room {
             return "Arm locally before triggering. Ordinary stretches and cropped frames are ignored; external devices stay simulated."
@@ -376,68 +378,77 @@ struct WorkspaceView: View {
 private struct OfficeSceneView: View {
     @ObservedObject var workspace: SpatialWorkspace
 
-    private var metrics: OfficeMetrics { workspace.officeTracker.metrics }
+    @ObservedObject var monitor: OfficeMonitor
+    private var metrics: OfficeMetrics { monitor.live ? monitor.tracker.metrics : workspace.officeTracker.metrics }
     private var forecast: ForecastEvaluation { workspace.officeForecast }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("OFFICE INTELLIGENCE · SYNTHETIC REPLAY", systemImage: "building.2.fill")
+                Label(monitor.live ? (monitor.running ? "OFFICE · LIVE" : "OFFICE · LAST SESSION") : "OFFICE · SYNTHETIC REPLAY", systemImage: "building.2.fill")
                     .font(.caption.monospaced().weight(.bold))
                     .foregroundStyle(frost)
                 Spacer()
                 Button("Replay session") { workspace.startOfficeReplay() }
                     .buttonStyle(.borderedProminent).tint(.teal)
-                    .disabled(workspace.officeReplayRunning)
+                    .disabled(workspace.officeReplayRunning || monitor.running)
                 Button("5s spoken briefing") { workspace.requestWalkUpBriefing() }
                     .buttonStyle(.bordered)
             }
 
+            OfficeControls(workspace: workspace, monitor: monitor)
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("ANONYMOUS FLOOR PATHS (NO IDENTIFICATION)")
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Canvas { context, size in
-                        let sx = size.width / 6.0
-                        let sy = size.height / 4.0
-                        let deskRect = CGRect(x: 0, y: size.height - 1.2 * sy, width: 1.2 * sx, height: 1.2 * sy)
-                        context.fill(Path(deskRect), with: .color(.teal.opacity(0.28)))
-                        context.stroke(Path(deskRect), with: .color(frost.opacity(0.7)), lineWidth: 1)
-                        context.draw(Text("DESK").font(.caption2.monospaced()).foregroundStyle(frost),
-                                     at: CGPoint(x: deskRect.midX, y: deskRect.midY))
+                    if monitor.live && monitor.showCamera, let frame = monitor.frame {
+                        RoomPreview(monitor: monitor, frame: frame)
+                    } else {
+                        Text(monitor.live ? (monitor.calibrated ? "FLOOR · 6 × 4 M" : "CAMERA VIEW · UNCALIBRATED") : "ANONYMOUS FLOOR PATHS (NO IDENTIFICATION)")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Canvas { context, size in
+                            let sx = size.width / 6.0
+                            let sy = size.height / 4.0
+                            if !monitor.live || monitor.calibrated {
+                                let deskRect = CGRect(x: 0, y: size.height - 1.2 * sy, width: 1.2 * sx, height: 1.2 * sy)
+                                context.fill(Path(deskRect), with: .color(.teal.opacity(0.28)))
+                                context.stroke(Path(deskRect), with: .color(frost.opacity(0.7)), lineWidth: 1)
+                                context.draw(Text("DESK").font(.caption2.monospaced()).foregroundStyle(frost),
+                                             at: CGPoint(x: deskRect.midX, y: deskRect.midY))
 
-                        let meetRect = CGRect(x: 0.5 * sx, y: size.height - 3.8 * sy, width: 2.3 * sx, height: 1.4 * sy)
-                        let meetColor: Color = !metrics.coverageKnown ? .orange : (metrics.meetingRoomOccupied == true ? .mint : .white)
-                        context.fill(Path(meetRect), with: .color(meetColor.opacity(0.16)))
-                        context.stroke(Path(meetRect), with: .color(meetColor.opacity(0.6)), lineWidth: 1)
-                        let meetLabel = !metrics.coverageKnown ? "MEETING · UNKNOWN" : (metrics.meetingRoomOccupied == true ? "MEETING · OCCUPIED" : "MEETING · OPEN")
-                        context.draw(Text(meetLabel).font(.caption2.monospaced()).foregroundStyle(meetColor),
-                                     at: CGPoint(x: meetRect.midX, y: meetRect.midY))
+                                let meetRect = CGRect(x: 0.5 * sx, y: size.height - 3.8 * sy, width: 2.3 * sx, height: 1.4 * sy)
+                                let meetColor: Color = !metrics.coverageKnown ? .orange : (metrics.meetingRoomOccupied == true ? .mint : .white)
+                                context.fill(Path(meetRect), with: .color(meetColor.opacity(0.16)))
+                                context.stroke(Path(meetRect), with: .color(meetColor.opacity(0.6)), lineWidth: 1)
+                                let meetLabel = !metrics.coverageKnown ? "MEETING · UNKNOWN" : (metrics.meetingRoomOccupied == true ? "MEETING · OCCUPIED" : "MEETING · NONE SEEN")
+                                context.draw(Text(meetLabel).font(.caption2.monospaced()).foregroundStyle(meetColor),
+                                             at: CGPoint(x: meetRect.midX, y: meetRect.midY))
 
-                        var door = Path()
-                        door.move(to: CGPoint(x: 5.0 * sx, y: 0))
-                        door.addLine(to: CGPoint(x: 5.0 * sx, y: size.height))
-                        context.stroke(door, with: .color(.orange.opacity(0.8)), style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
-                        context.draw(Text("DOOR").font(.caption2.monospaced()).foregroundStyle(.orange),
-                                     at: CGPoint(x: 5.35 * sx, y: 14))
-
-                        for track in metrics.activeTracks {
-                            var trailPath = Path()
-                            for (idx, pt) in track.trail.enumerated() {
-                                let p = CGPoint(x: pt.x * sx, y: size.height - pt.y * sy)
-                                if idx == 0 { trailPath.move(to: p) } else { trailPath.addLine(to: p) }
                             }
-                            context.stroke(trailPath, with: .color(frost.opacity(0.6)), lineWidth: 2)
-                            let cur = CGPoint(x: track.x * sx, y: size.height - track.y * sy)
-                            context.fill(Path(ellipseIn: CGRect(x: cur.x - 6, y: cur.y - 6, width: 12, height: 12)), with: .color(frost))
-                            context.draw(Text("#\(track.id)").font(.caption2.monospaced()).foregroundStyle(.white),
-                                         at: CGPoint(x: cur.x + 12, y: cur.y - 8))
+                            let doorX = monitor.live ? monitor.tracker.doorwayX : 5.0
+                            var door = Path()
+                            door.move(to: CGPoint(x: doorX * sx, y: 0))
+                            door.addLine(to: CGPoint(x: doorX * sx, y: size.height))
+                            context.stroke(door, with: .color(.orange.opacity(0.8)), style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                            context.draw(Text("DOOR").font(.caption2.monospaced()).foregroundStyle(.orange),
+                                         at: CGPoint(x: (doorX + 0.35) * sx, y: 14))
+
+                            for track in metrics.activeTracks {
+                                var trailPath = Path()
+                                for (idx, pt) in track.trail.enumerated() {
+                                    let p = CGPoint(x: pt.x * sx, y: size.height - pt.y * sy)
+                                    if idx == 0 { trailPath.move(to: p) } else { trailPath.addLine(to: p) }
+                                }
+                                context.stroke(trailPath, with: .color(frost.opacity(0.6)), lineWidth: 2)
+                                let cur = CGPoint(x: track.x * sx, y: size.height - track.y * sy)
+                                context.fill(Path(ellipseIn: CGRect(x: cur.x - 6, y: cur.y - 6, width: 12, height: 12)), with: .color(frost))
+                                context.draw(Text("#\(track.id)").font(.caption2.monospaced()).foregroundStyle(.white),
+                                             at: CGPoint(x: cur.x + 12, y: cur.y - 8))
+                            }
                         }
+                        .frame(height: 190)
+                        .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.12)))
                     }
-                    .frame(height: 190)
-                    .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.12)))
                 }
                 .frame(maxWidth: .infinity)
 
@@ -446,14 +457,19 @@ private struct OfficeSceneView: View {
                     metricRow("Exits", "\(metrics.exits)")
                     metricRow("Est. Occupancy", "\(metrics.currentOccupancy)")
                     metricRow("Doorway pauses ignored", "\(metrics.doorwayPausesIgnored)")
-                    metricRow("Meeting room", !metrics.coverageKnown ? "Unknown (obscured)" : (metrics.meetingRoomOccupied == true ? "Occupied" : "Available"))
-                    metricRow("Coverage", metrics.coverageKnown ? "Visible" : "Obscured")
+                    metricRow("Meeting room", !metrics.coverageKnown ? "Unknown" : (metrics.meetingRoomOccupied == true ? "Occupied" : "None seen"))
+                    if monitor.live {
+                        metricRow("In view", "\(monitor.frame?.boxes.count ?? 0)")
+                    } else { metricRow("Coverage", metrics.coverageKnown ? "Visible" : "Obscured") }
                 }
                 .padding(10)
                 .frame(width: 230)
                 .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
             }
 
+            if monitor.live {
+                LiveOfficeDetails(monitor: monitor)
+            } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("15-MIN ARRIVAL BINS (SYNTHETIC HISTORY · n=\(forecast.evalSampleCount) eval bins)")
@@ -486,7 +502,8 @@ private struct OfficeSceneView: View {
             .padding(10)
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
 
-            if let text = workspace.briefingText {
+            }
+            if let text = workspace.briefingText, !monitor.running {
                 Text(text)
                     .font(.caption)
                     .foregroundStyle(.primary)

@@ -113,6 +113,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var comparisonSummaries: [GhostShieldReplaySummary] = []
 
     // Office intelligence & walk-up briefing state (Scene 2)
+    let officeMonitor = OfficeMonitor()
     @Published private(set) var officeTracker = OfficeTracker()
     @Published private(set) var officeForecast = OfficeForecaster.evaluate()
     @Published private(set) var officeReplayRunning = false
@@ -340,14 +341,17 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     // Keep Air Control running in background when window is minimized or closed;
     // explicit Stop / Stop camera / ⇧⌘⎋ halts capture cleanly.
     func windowWillClose(_ notification: Notification) {
+        officeMonitor.stop()
         if !airControlEnabled { stop(userInitiated: false) }
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
+        officeMonitor.stop()
         if !airControlEnabled { stop(userInitiated: false) }
     }
 
     func stop(userInitiated: Bool = true) {
+        officeMonitor.stop()
         if userInitiated { userStoppedCamera = true }
         airControl.reset()
         airOverlay.hide()
@@ -484,7 +488,16 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     // MARK: Scene 2 · Office intelligence & walk-up briefing
 
+    func startLiveOffice() {
+        guard running, page == .office, !veil.active, router.state != .stopped, !officeReplayRunning else { return }
+        briefingText = nil
+        officeMonitor.start()
+        if officeMonitor.running { evidenceMode = .live }
+    }
+
     func startOfficeReplay() {
+        guard !veil.active, !officeMonitor.running else { return }
+        officeMonitor.replay()
         officeTask?.cancel()
         router.resumeFromStopped()
         officeTracker.reset()
@@ -515,7 +528,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             sessionID: "manual-control",
             sequence: nextManualSequence(),
             source: .manual,
-            mode: officeTracker.metrics.mode,
+            mode: officeMonitor.live ? .live : .synthetic,
             captureTime: now,
             receiptTime: now,
             expiresAt: now + 5,
@@ -677,7 +690,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             }
             result = "\(preset.rawValue) executed (\(mode.rawValue)) · disarmed"
         case .speakBriefing:
-            let text = OfficeBriefing.summaryText(metrics: officeTracker.metrics, forecast: officeForecast)
+            let text = OfficeBriefing.summaryText(metrics: officeMonitor.live ? officeMonitor.tracker.metrics : officeTracker.metrics, forecast: officeForecast)
             briefingText = text
             speaker.speak(text)
             result = "Playing local 5s walk-up briefing"
@@ -729,6 +742,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     func switchPage(_ destination: WorkspacePage) {
         guard !veil.active, !opening else { return }
         stopComparison()
+        if destination != .office { officeMonitor.stop() }
         page = destination
         // Auto-enable live Vision body pose on Room tab (or while a room preset is armed)
         liveBodyPoseEnabled = (destination == .room) || (armedUntil != nil)
@@ -857,6 +871,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 let subtitle = ownerEnrolledCount > 0
                     ? "Away >5s · Owner face recognition or Touch ID required"
                     : "Away >5s · Touch ID required to unlock"
+                officeMonitor.stop()
                 veil.cover(mode: .live, reason: subtitle, leadTime: nil)
                 result = "Away >5s · Ghost Shield active (owner verification required)"
                 return
@@ -867,6 +882,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 result = "Owner recognised · displays unlocked automatically"
                 return
             case .lockOSNow:
+                officeMonitor.stop()
                 awayCountdown = nil
                 awayOverlay.hide()
                 airControl.reset()
@@ -882,7 +898,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
 
         // If veiled right now (manual, approach, or away), do not run pointer/gesture/room actions
-        if veil.active { stopComparison(); clearInput("Shield"); return }
+        if veil.active { officeMonitor.stop(); stopComparison(); clearInput("Shield"); return }
 
         // 2. Scene 1 Live Shoulder-Surf / 2nd-Person Ghost Shield (requires owner click to restore)
         if liveBystanderShieldEnabled && router.state != .stopped {
@@ -938,6 +954,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             }
         }
 
+        if officeMonitor.running && !veil.active { officeMonitor.submitDesk(sample) }
         if gestureRecorder.recording {
             gestureRecorder.observe(sample)
         }

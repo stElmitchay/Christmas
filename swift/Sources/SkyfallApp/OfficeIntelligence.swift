@@ -48,7 +48,7 @@ struct OfficeTracker: Sendable {
         var x: Double
         var y: Double
         var lastSeen: Double
-        var stableSide: DoorSide
+        var stableSide: DoorSide?
         var pendingSide: DoorSide?
         var pendingSince: Double
         var enteredOnce: Bool
@@ -127,6 +127,9 @@ struct OfficeTracker: Sendable {
         }
 
         if var track = tracks[sample.trackID] {
+            if metrics.mode == .live && sample.time - track.lastSeen > 0.4 {
+                track.pendingSide = nil
+            }
             track.x = sample.x
             track.y = sample.y
             track.lastSeen = sample.time
@@ -135,7 +138,7 @@ struct OfficeTracker: Sendable {
 
             if let measuredSide {
                 if measuredSide == track.stableSide {
-                    if track.pendingSide != nil {
+                    if track.stableSide != nil && track.pendingSide != nil {
                         metrics.doorwayPausesIgnored += 1
                     }
                     track.pendingSide = nil
@@ -159,6 +162,7 @@ struct OfficeTracker: Sendable {
                     }
                 }
             }
+            if measuredSide == nil, metrics.mode == .live { track.pendingSide = nil }
             tracks[sample.trackID] = track
         } else {
             let initialSide: DoorSide = sample.x >= doorwayX ? .outside : .inside
@@ -166,7 +170,7 @@ struct OfficeTracker: Sendable {
                 x: sample.x,
                 y: sample.y,
                 lastSeen: sample.time,
-                stableSide: initialSide,
+                stableSide: metrics.mode == .live ? nil : initialSide,
                 pendingSide: nil,
                 pendingSince: sample.time,
                 enteredOnce: initialSide == .inside,
@@ -174,6 +178,16 @@ struct OfficeTracker: Sendable {
             )
         }
 
+        refreshDerivedMetrics()
+    }
+
+    mutating func endLiveFrame(at time: Double, covered: Bool) {
+        guard metrics.mode == .live else { return }
+        tracks = tracks.filter { time - $0.value.lastSeen <= staleGapSeconds }
+        for id in Array(tracks.keys) where tracks[id]?.lastSeen != time {
+            tracks[id]?.pendingSide = nil
+        }
+        metrics.coverageKnown = covered
         refreshDerivedMetrics()
     }
 
@@ -389,7 +403,10 @@ enum OfficeReplayScenario {
 
 enum OfficeBriefing {
     static func summaryText(metrics: OfficeMetrics, forecast: ForecastEvaluation) -> String {
-        let prefix = metrics.mode == .live ? "Live office briefing." : "Synthetic office briefing."
+        if metrics.mode == .live {
+            return "Office session. \(metrics.entries) entries, \(metrics.exits) exits. Estimated occupancy \(metrics.currentOccupancy)."
+        }
+        let prefix = "Synthetic office briefing."
         let meeting: String
         if !metrics.coverageKnown || metrics.meetingRoomOccupied == nil {
             meeting = "Meeting room availability is unknown because view is obscured."

@@ -46,8 +46,19 @@ In Christmas, swipe three fingers horizontally to change pages or use the tabs. 
 | Work | Finder, Notes, Safari and Calendar |
 | Audio | Volume down, volume up, mute and play/pause. Uses system media keys and requires Accessibility. |
 | Desk | 25-minute focus or 5-minute break countdown, hand overlay, manual Ghost Shield and GS-01 synthetic walk replay (Walks A/B/C velocity vs distance baseline) with policy receipts. |
-| Office | Anonymous floor tracker replay, doorway crossing count (pauses ignored, re-entry tracked separately from unique people), occupancy, meeting-room unknown-coverage indicator, 15-minute bins with rolling median/MAD + persistence vs lagged regression comparison, and local 5-second spoken briefing. |
+| Office | Live anonymous crossing counts, camera selection, optional floor mapping and spoken session summary. Synthetic replay includes a separate traffic forecast. |
 | Room | Cross-room torso-normalized pose filter replay (ordinary stretch ignored, cropped/group rejected, deliberate hold triggers once), local arming with expiry and auto-disarm, and simulated light/status adapters alongside live local presets. |
+
+### Live Office
+
+With the desk camera running, open **Office**. Choose **Use desk camera** for the existing mirrored feed or select a second camera. Set the known starting occupancy, then choose **Start live**. The room session uses video only. The normal desk safety controls remain active.
+
+1. Use **Camera preview** to position the orange doorway line. Walking right to left counts as entering by default. Choose **Enter to right** to reverse. Changes to the line or direction reset the session counts.
+2. For a staged walk, keep the entire person visible and pause for half a second on each side of the line. The counter uses temporary tracks and counts visits. A returning person can count again. Overlapping people, cropped legs and gaps can cause missed or incorrect counts.
+3. Optionally choose **Map floor** and tap the far left, far right, near right and near left corners of a 6 × 4 metre rectangle. This starts a new count. The desk and meeting zones are fixed demo regions. With no reliable floor view the meeting indicator reads unknown.
+4. **Stop feed** ends the room session. Leaving Office, minimizing or closing the window, pausing the desk camera, Ghost Shield and emergency stop also end it. The latest counts and up to five crossing times stay in memory. The room monitor does not save video, use face matching or upload frames.
+
+Apple Vision supplies full-body boxes. A native motion-based baseline associates the bottom centres, expires tracks after 750 ms and confirms stable doorway sides over 300 ms. Live speech reads session counts only. Replay uses synthetic tracks and synthetic history.
 
 Run deterministic synthetic replay checks across all four scenes without live capture:
 
