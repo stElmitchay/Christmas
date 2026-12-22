@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-7XU5L/ph6VzjrHaD8eU2LBGlq6SlhEIb3HFJoPpb3T0='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Ghost Shield · Christmas</title>
+<style>
+*{box-sizing:border-box}
+body{background:#0b151c;color:#eaf3f5;font:16px/1.5 system-ui;margin:0 auto;padding:4vh 5vw;max-width:1180px}
+header,nav,.line{display:flex;justify-content:space-between;align-items:center;gap:10px}
+small,output{font:600 13px ui-monospace,monospace;color:#81ebce;letter-spacing:.06em}
+h1{font-size:clamp(36px,5vw,60px);letter-spacing:-.05em;line-height:1.1;margin:22px 0 6px}
+p{color:#b0c3ce;margin:0 0 20px}
+button{border:1px solid #395160;border-radius:10px;background:#152631;color:inherit;padding:12px;font:600 15px system-ui;cursor:pointer}
+button:hover{border-color:#81ebce}
+button[aria-pressed=true],#play{background:#81ebce;color:#072820}
+nav button{flex:1}
+main{display:grid;grid-template-columns:2fr 1fr;gap:16px;margin:16px 0}
+section,aside{background:#122430;border:1px solid #273c48;border-radius:18px;padding:20px;min-width:0}
+svg{display:block;width:100%;fill:#b0c3ce;font:15px system-ui}
+input{width:100%;accent-color:#81ebce;cursor:pointer;min-width:40px}
+#play{min-width:90px}
+#screen{height:148px;margin:14px 0;background:#edf4f6;color:#173041;padding:17px;border-radius:10px;position:relative}
+#screen b{display:block;font-size:24px;margin:7px 0}
+#cover{position:absolute;inset:0;background:#123f3d;color:#99f5d9;text-align:center;border-radius:10px;padding-top:32px}
+#cover b{font-size:21px}
+aside .line{padding:8px 0;border-top:1px solid #30434e;font-size:14px}
+footer{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin:22px 0}
+@media(max-width:740px){main,footer{grid-template-columns:1fr}nav button{font-size:13px;padding:10px 4px}section{padding:10px}}
+</style>
+<header><small>CHRISTMAS　/　01</small><small>SYNTHETIC REPLAY</small></header>
+<h1>Ghost Shield</h1>
+<p>Can we hide the report before someone reaches the desk? Press Play or drag the clock.</p>
+<nav aria-label="Walk">
+<button aria-pressed="true">A · Approach</button>
+<button aria-pressed="false">B · Walk past</button>
+<button aria-pressed="false">C · Stop short</button>
+</nav>
+<main>
+<section>
+<div class="line"><small>ROOM · METRES</small><output id="coords"></output></div>
+<svg viewBox="0 0 600 272" role="img" aria-label="Overhead view. The shaded desk spans zero to one metre on both axes. Dashes show the projected path.">
+<defs><pattern id="grid" width="60" height="60" x="60" y="40" patternUnits="userSpaceOnUse"><path d="M0 60V0H60" fill="none" stroke="#385465"/></pattern></defs>
+<rect x="60" y="10" width="510" height="210" fill="url(#grid)"/>
+<path d="M60 10V220H570" fill="none" stroke="#70838e"/>
+<rect x="60" y="100" width="120" height="120" fill="#17524e" stroke="#81ebce" rx="3"/>
+<text x="120" y="202" text-anchor="middle" fill="#acffe7">DESK</text>
+<text x="32" y="105">1</text><text x="32" y="225">0</text>
+<text x="56 176 296 416 536" y="249">01234</text>
+<g id="walker">
+<line id="trail" x1="540" stroke="#81ebce" stroke-width="4"/>
+<line id="forecast" stroke="#ffd198" stroke-width="3" stroke-dasharray="6 7"/>
+<circle id="halo" r="21" fill="#81ebce" opacity=".2"/>
+<circle id="dot" r="10" fill="#81ebce" stroke="#102733" stroke-width="3"/>
+</g>
+</svg>
+<div class="line"><button id="play">Play</button><input id="clock" aria-label="Elapsed seconds" type="range" min="0" max="4" step=".1" value="0"><output id="time"></output></div>
+</section>
+<aside>
+<small>MOCK MAC DISPLAY</small>
+<div id="screen">Quarterly report<b>$128,400</b>Sample revenue
+<div id="cover" hidden>◆<b>Report covered</b></div></div>
+<div class="line">Motion <output id="motion"></output></div>
+<div class="line">Time to desk <output id="eta"></output></div>
+<div class="line">Warning <output id="warning"></output></div>
+</aside>
+</main>
+<footer>
+<label>Path height <output id="heightValue"></output><input type="range" id="height" min=".1" max="1.5" step=".1" value=".5"></label>
+<label>Warning window <output id="windowValue"></output><input type="range" id="lead" min="0" max="3" step=".1" value="2"></label>
+</footer>
+<p>The solid line shows past movement. Dashes show where the walker would go at the same speed during the warning window. Once triggered, the cover stays on until you rewind or reset the scenario. Only the sample report is affected.</p>
+<script>
+const el = id => document.getElementById(id);
+const scenarios = [...document.querySelectorAll('nav button')];
+const clock = el('clock');
+let selected = 0;
+let timer;
+const position = t => Math.max(selected === 2 ? 2 : 0, 4 - t);
+
+function estimate(t, y) {
+  const x = position(t);
+  const speed = t < 1 ? null : position(t - 1) - x;
+  const seconds = y > 1 || !speed ? Infinity : Math.max(0, (x - 1) / speed);
+  return {x, speed, seconds};
+}
+
+function render() {
+  const t = clock.valueAsNumber;
+  const y = el('height').valueAsNumber;
+  const lead = el('lead').valueAsNumber;
+  const {x, speed, seconds} = estimate(t, y);
+  let first = null;
+  for (let tick = 10; tick <= Math.round(t * 10); tick++) {
+    if (estimate(tick / 10, y).seconds <= lead + 1e-8) {
+      first = tick / 10;
+      break;
+    }
+  }
+  const px = 60 + 120 * x;
+  el('walker').setAttribute('transform', 'translate(0 ' + (220 - 120 * y) + ')');
+  for (const id of ['halo','dot']) el(id).setAttribute('cx', px);
+  el('trail').setAttribute('x2', px);
+  el('forecast').setAttribute('x1', px);
+  el('forecast').setAttribute('x2', Math.max(60, px - 120 * lead * (speed ?? 0)));
+  el('coords').textContent = '(' + x.toFixed(1) + ', ' + y.toFixed(1) + ')';
+  el('motion').textContent = speed === null ? 'Observing' : speed.toFixed(1) + ' m/s';
+  el('eta').textContent = t < 1 ? 'Observing' : Number.isFinite(seconds) ? seconds.toFixed(1) + ' s' : 'No entry';
+  el('warning').textContent = first === null ? 'None' : 'At ' + first.toFixed(1) + ' s';
+  el('cover').hidden = first === null;
+  el('heightValue').textContent = y.toFixed(1) + ' m';
+  el('windowValue').textContent = lead.toFixed(1) + ' s';
+  el('time').textContent = t.toFixed(1) + 's';
+  el('play').textContent = timer ? 'Pause' : t === 4 ? 'Replay' : 'Play';
+}
+function pause() {
+  clearInterval(timer);
+  timer = undefined;
+  render();
+}
+el('play').onclick = () => {
+  if (timer) return pause();
+  if (clock.valueAsNumber === 4) clock.value = 0;
+  timer = setInterval(() => {
+    clock.stepUp();
+    if (clock.valueAsNumber === 4) pause();
+    else render();
+  }, 100);
+  render();
+};
+scenarios.forEach((button, index) => {
+  button.onclick = () => {
+    selected = index;
+    scenarios.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+    el('height').value = index === 1 ? 1.2 : 0.5;
+    clock.value = 0;
+    pause();
+  };
+});
+for (const input of document.querySelectorAll('input')) input.oninput = pause;
+render();
+</script>
+</html>

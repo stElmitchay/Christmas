@@ -13,7 +13,7 @@ Start with synthetic scenarios. Compare simple rules and trained models on separ
 
 ## Stage 01 · First walks
 
-Open [the offline worksheet](experiments/first-walks.html) locally. Predict the three walks before running any model. It uses no camera, network or storage.
+Open [Ghost Shield](experiments/ghost-shield.html) locally. Play each synthetic walk, then change the path height or warning window. The first speed estimate uses one second of motion. The rule projects a straight horizontal path at that speed. No cameras or system controls are used. Record your prediction in [the worksheet](experiments/first-walks.html).
 
 ## Design references
 
