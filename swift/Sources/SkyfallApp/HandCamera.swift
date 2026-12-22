@@ -14,6 +14,8 @@ struct HandFrame: Sendable {
     let foregroundHandCount: Int
     /// Number of distant/background hands rejected by the proximity gate.
     let ignoredBystanderCount: Int
+    /// True when a foreground seated face or foreground desk hand is visible (no biometrics/identity).
+    let operatorPresent: Bool
 
     init(
         image: CGImage,
@@ -21,7 +23,8 @@ struct HandFrame: Sendable {
         timestamp: Double,
         operatorPalmPx: CGFloat? = nil,
         foregroundHandCount: Int = 0,
-        ignoredBystanderCount: Int = 0
+        ignoredBystanderCount: Int = 0,
+        operatorPresent: Bool = true
     ) {
         self.image = image
         self.points = points
@@ -29,6 +32,7 @@ struct HandFrame: Sendable {
         self.operatorPalmPx = operatorPalmPx
         self.foregroundHandCount = foregroundHandCount
         self.ignoredBystanderCount = ignoredBystanderCount
+        self.operatorPresent = operatorPresent
     }
 
     var tip: CGPoint? { points[.indexTip] }
@@ -177,7 +181,10 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private let session = AVCaptureSession()
     private let context = CIContext()
     private let hands = VNDetectHumanHandPoseRequest()
+    private let faces = VNDetectFaceRectanglesRequest()
     private var lastFrame = 0.0
+    private var lastPresenceCheck = 0.0
+    private var cachedFacePresent = false
     private var deliver: (@MainActor @Sendable (HandFrame?) -> Void)?
     private var proximityFilter = OperatorProximityFilter(minPalmPx: 68)
 
@@ -244,28 +251,42 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         let height = CGFloat(image.height)
         var candidates: [OperatorProximityFilter.Candidate] = []
         let handler = VNImageRequestHandler(cgImage: image)
-        if (try? handler.perform([hands])) != nil, let observations = hands.results {
-            for obs in observations {
-                guard let joints = try? obs.recognizedPoints(.all) else { continue }
-                var pts: [HandFrame.Joint: CGPoint] = [:]
-                for (key, joint) in joints where joint.confidence >= 0.35 &&
-                    (0...1).contains(joint.x) && (0...1).contains(joint.y) {
-                    pts[key] = CGPoint(x: joint.x, y: 1 - joint.y)
+        let checkFace = (now - lastPresenceCheck >= 0.5)
+        var requests: [VNRequest] = [hands]
+        if checkFace {
+            lastPresenceCheck = now
+            requests.append(faces)
+        }
+        if (try? handler.perform(requests)) != nil {
+            if let observations = hands.results {
+                for obs in observations {
+                    guard let joints = try? obs.recognizedPoints(.all) else { continue }
+                    var pts: [HandFrame.Joint: CGPoint] = [:]
+                    for (key, joint) in joints where joint.confidence >= 0.35 &&
+                        (0...1).contains(joint.x) && (0...1).contains(joint.y) {
+                        pts[key] = CGPoint(x: joint.x, y: 1 - joint.y)
+                    }
+                    guard let palm = HandFrame.computePalmScale(points: pts, width: width, height: height) else { continue }
+                    let centerY = pts[.middleMCP]?.y ?? pts[.wrist]?.y ?? pts[.indexTip]?.y ?? 0.5
+                    candidates.append(.init(points: pts, palmPx: palm, centerY: centerY))
                 }
-                guard let palm = HandFrame.computePalmScale(points: pts, width: width, height: height) else { continue }
-                let centerY = pts[.middleMCP]?.y ?? pts[.wrist]?.y ?? pts[.indexTip]?.y ?? 0.5
-                candidates.append(.init(points: pts, palmPx: palm, centerY: centerY))
+            }
+            if checkFace {
+                // Seated foreground face (>= 11% frame height) — ignores distant passers-by
+                cachedFacePresent = (faces.results ?? []).contains { $0.boundingBox.height >= 0.11 }
             }
         }
 
         let selected = proximityFilter.selectOperator(from: candidates)
+        let present = selected.foregroundCount > 0 || cachedFacePresent
         let frame = HandFrame(
             image: image,
             points: selected.points,
             timestamp: now,
             operatorPalmPx: selected.operatorPalmPx,
             foregroundHandCount: selected.foregroundCount,
-            ignoredBystanderCount: selected.ignoredCount
+            ignoredBystanderCount: selected.ignoredCount,
+            operatorPresent: present
         )
         Task { @MainActor in deliver(frame) }
     }

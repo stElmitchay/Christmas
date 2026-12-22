@@ -126,20 +126,23 @@ struct WorkspaceView: View {
                     Text(hint).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     if workspace.ignoredBystanders > 0 {
-                        Label("\(workspace.ignoredBystanders) far hand ignored", systemImage: "person.slash.fill")
+                        Label("\(workspace.ignoredBystanders) far blocked", systemImage: "person.slash.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.orange)
                     }
+                    Toggle("Auto-lock 10s", isOn: $workspace.autoLockAwayEnabled)
+                        .toggleStyle(.switch).tint(.teal)
+                        .help("Locks your Mac automatically if camera cannot see you at your desk for 10 seconds (5s warning first).")
+                    if workspace.mlModelLoaded {
+                        Toggle("ML Gestures", isOn: $workspace.useTrainedMLGestures)
+                            .toggleStyle(.switch).tint(.teal)
+                            .help("Runs your trained 12-class TCN neural network live on 30×69 hand windows.")
+                    }
                     Toggle("Air Control", isOn: $workspace.airControlEnabled)
                         .toggleStyle(.switch).tint(.teal)
-                        .help("Ballistic trackpad cursor, debounced click/drag, 2-finger scroll & 3-finger Spaces inside ANY app.")
-                    if workspace.page.isCardGrid {
-                        Toggle("Pinch to open", isOn: $workspace.pinchToOpen)
-                            .toggleStyle(.switch).tint(.teal)
-                            .help("Pinching a card immediately opens or runs it.")
-                    }
+                        .help("Ballistic trackpad cursor, debounced click/drag, 2-finger scroll & ML gestures inside ANY app.")
                 }
             }
         }
@@ -161,17 +164,25 @@ struct WorkspaceView: View {
             Circle()
                 .fill(workspace.accessibilityGranted ? frost : .orange)
                 .frame(width: 7, height: 7)
-            Text(workspace.accessibilityGranted ? "AIR CONTROL" : "NEEDS ACCESSIBILITY")
-                .font(.caption2.monospaced().weight(.bold))
-                .foregroundStyle(workspace.accessibilityGranted ? frost : .orange)
+            if workspace.mlModelLoaded && workspace.useTrainedMLGestures, let pred = workspace.livePrediction {
+                Text("ML: \(pred.label.shortName) \(Int((pred.confidence * 100).rounded()))%")
+                    .font(.caption2.monospaced().weight(.bold))
+                    .foregroundStyle(pred.label == .idle ? .secondary : frost)
+            } else {
+                Text(workspace.accessibilityGranted ? (workspace.mlModelLoaded ? "ML READY" : "AIR CONTROL") : "NEEDS ACCESSIBILITY")
+                    .font(.caption2.monospaced().weight(.bold))
+                    .foregroundStyle(workspace.accessibilityGranted ? frost : .orange)
+            }
             Text("·").foregroundStyle(.secondary)
-            Text(workspace.router.state.rawValue.uppercased())
-                .font(.caption2.monospaced().weight(.bold))
-                .foregroundStyle(workspace.router.state == .stopped ? .orange : .white)
-            Text("·").foregroundStyle(.secondary)
-            Text(workspace.evidenceMode.rawValue)
-                .font(.caption2.monospaced().weight(.semibold))
-                .foregroundStyle(.secondary)
+            if let away = workspace.awayCountdown {
+                Text("LOCK IN \(Int(ceil(away)))s")
+                    .font(.caption2.monospaced().weight(.bold))
+                    .foregroundStyle(.orange)
+            } else {
+                Text(workspace.operatorPresent ? "SEATED" : "AWAY")
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .foregroundStyle(workspace.operatorPresent ? .white : .orange)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
@@ -656,9 +667,18 @@ private struct TrainSceneView: View {
                         }
                         .buttonStyle(.bordered).controlSize(.small)
                         .disabled(recorder.recording || recorder.lastClipID == nil)
+                        Button("Reload ML") {
+                            workspace.reloadTrainedModel()
+                        }
+                        .buttonStyle(.bordered).controlSize(.small)
                         Spacer()
-                        Text("Train: \(recorder.inventory.totalWindowsBySplit[.train, default: 0])w · Dev: \(recorder.inventory.totalWindowsBySplit[.dev, default: 0])w · Eval: \(recorder.inventory.totalWindowsBySplit[.eval, default: 0])w")
-                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        if let pred = workspace.livePrediction, workspace.mlModelLoaded {
+                            Text(String(format: "TCN: %@ %.0f%% (%.2fms)", pred.label.shortName, pred.confidence * 100, pred.inferenceMs))
+                                .font(.caption2.monospaced().weight(.semibold)).foregroundStyle(frost)
+                        } else {
+                            Text("Train: \(recorder.inventory.totalWindowsBySplit[.train, default: 0])w · Dev: \(recorder.inventory.totalWindowsBySplit[.dev, default: 0])w")
+                                .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity)

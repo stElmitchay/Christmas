@@ -422,6 +422,52 @@ do {
           "Task 05: GestureFeatureExtractor emits valid wrist-centered 30x69 finite windows")
 }
 
+// 9. Trained TCN Trigger Gate & 10-second Walk-Away Auto-Lock invariants
+do {
+    // 9a. LiveGestureTriggerGate requires 3 consecutive frames, cooldown & neutral rearm
+    var gate = LiveGestureTriggerGate(confidenceThreshold: 0.72, requiredConsecutive: 3, cooldownSeconds: 1.1, requiredNeutralFrames: 2)
+    let low = GesturePrediction(label: .desktopLeft, confidence: 0.65, topScores: [], inferenceMs: 0.1)
+    let hi = GesturePrediction(label: .desktopLeft, confidence: 0.91, topScores: [], inferenceMs: 0.1)
+    let idle = GesturePrediction(label: .idle, confidence: 0.95, topScores: [], inferenceMs: 0.1)
+
+    check(gate.observe(low, at: 1.0) == nil, "Task 05: LiveGestureTriggerGate rejects below-threshold prediction")
+    check(gate.observe(hi, at: 1.1) == nil && gate.observe(hi, at: 1.2) == nil,
+          "Task 05: LiveGestureTriggerGate waits for 3 consecutive agreeing frames")
+    check(gate.observe(hi, at: 1.3) == .desktopLeft,
+          "Task 05: LiveGestureTriggerGate fires once on 3rd consecutive high-confidence frame")
+    check(gate.observe(hi, at: 1.4) == nil && gate.observe(hi, at: 3.0) == nil,
+          "Task 05: LiveGestureTriggerGate blocks repeat trigger until neutral rearm")
+    _ = gate.observe(idle, at: 3.1)
+    _ = gate.observe(idle, at: 3.2)
+    _ = gate.observe(hi, at: 3.3)
+    _ = gate.observe(hi, at: 3.4)
+    check(gate.observe(hi, at: 3.5) == .desktopLeft,
+          "Task 05: LiveGestureTriggerGate rearms cleanly after 2 neutral frames and cooldown")
+
+    // 9b. WalkAwayTracker: never locks before seeing operator, warns at 5s, resets on return, locks at 10s with cooldown
+    var away = WalkAwayTracker()
+    check(away.update(operatorPresent: false, at: 1.0) == .none &&
+          away.update(operatorPresent: false, at: 20.0) == .none,
+          "Auto-Lock: Never locks before seeing operator seated at least once")
+    check(away.update(operatorPresent: true, at: 21.0) == .none,
+          "Auto-Lock: Arms once seated operator is seen")
+    check(away.update(operatorPresent: false, at: 22.0) == .none &&
+          away.update(operatorPresent: false, at: 26.0) == .none,
+          "Auto-Lock: Stays silent for first 4.9s of absence")
+    let warn = away.update(operatorPresent: false, at: 27.5)
+    var warned = false
+    if case let .warning(rem) = warn { warned = rem > 4.0 && rem < 5.0 }
+    check(warned, "Auto-Lock: Emits countdown warning after 5s absent")
+    check(away.update(operatorPresent: true, at: 29.0) == .none && away.absentSeconds == 0,
+          "Auto-Lock: Returning before 10s cleanly cancels countdown")
+    _ = away.update(operatorPresent: false, at: 30.0)
+    check(away.update(operatorPresent: false, at: 40.0) == .lockNow,
+          "Auto-Lock: Triggers Mac lock at 10s continuous absence")
+    check(away.update(operatorPresent: false, at: 41.0) == .none &&
+          away.update(operatorPresent: false, at: 52.0) == .none,
+          "Auto-Lock: Enforces post-lock cooldown and requires operator return before re-arming")
+}
+
 print("==> Summary: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
 SWIFT
@@ -438,6 +484,8 @@ swiftc -swift-version 6 \
     "$src/HandCamera.swift" \
     "$src/HandControlEngine.swift" \
     "$src/GestureRecorder.swift" \
+    "$src/TCNGestureRuntime.swift" \
+    "$src/PresenceLock.swift" \
     "$tmp/main.swift" \
     -o "$tmp/verify_replay"
 

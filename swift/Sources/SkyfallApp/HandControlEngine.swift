@@ -30,6 +30,7 @@ enum MacShortcutAction: String, Sendable, Equatable, CaseIterable, Identifiable 
     case prevTab = "Prev Tab"
     case undo = "Undo"
     case spotlight = "Spotlight"
+    case lockScreen = "Lock Mac"
 
     var id: String { rawValue }
 
@@ -46,6 +47,7 @@ enum MacShortcutAction: String, Sendable, Equatable, CaseIterable, Identifiable 
         case .prevTab: "arrow.left.to.line"
         case .undo: "arrow.uturn.backward.circle.fill"
         case .spotlight: "magnifyingglass.circle.fill"
+        case .lockScreen: "lock.fill"
         }
     }
 
@@ -62,6 +64,7 @@ enum MacShortcutAction: String, Sendable, Equatable, CaseIterable, Identifiable 
         case .prevTab: (48, [.maskControl, .maskShift])
         case .undo: (6, .maskCommand)
         case .spotlight: (49, .maskCommand)
+        case .lockScreen: (12, [.maskControl, .maskCommand])
         }
     }
 }

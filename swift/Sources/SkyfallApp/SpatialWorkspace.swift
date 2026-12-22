@@ -63,6 +63,26 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var airSnapshot = AirControlSnapshot()
     @Published private(set) var currentPinchRatio: CGFloat?
     let gestureRecorder = GestureDatasetRecorder()
+
+    // Trained TCN neural network live inference (Task 05)
+    @Published var useTrainedMLGestures = true
+    @Published private(set) var mlModelLoaded = false
+    @Published private(set) var mlModelPath: String?
+    @Published private(set) var livePrediction: GesturePrediction?
+    @Published private(set) var lastMLAction: String = ""
+
+    // Walk-away presence auto-lock (>10s absent -> lock Mac)
+    @Published var autoLockAwayEnabled = true {
+        didSet {
+            walkAway.enabled = autoLockAwayEnabled
+            if !autoLockAwayEnabled {
+                awayCountdown = nil
+                awayOverlay.hide()
+            }
+        }
+    }
+    @Published private(set) var operatorPresent = true
+    @Published private(set) var awayCountdown: Double?
     @Published private(set) var opening = false
     @Published private(set) var result: String?
     @Published private(set) var page = WorkspacePage.apps
@@ -95,11 +115,18 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     var startAssistant: () -> Void = {}
     var browserCommand: (String) -> Void = { _ in }
     var interruptAssistant: () -> Void = {}
+    var confirmAssistant: () -> Void = {}
 
     let veil = DisplayVeil()
     private let speaker = LocalBriefingSpeaker()
     private let airControl = HandControlEngine()
     private let airOverlay = AirControlOverlay()
+    private let awayOverlay = AwayWarningOverlay()
+    private var walkAway = WalkAwayTracker()
+    private var tcnModel: TCNGestureModel?
+    private var liveExtractor = GestureFeatureExtractor()
+    private var mlGate = LiveGestureTriggerGate(confidenceThreshold: 0.72, requiredConsecutive: 3, cooldownSeconds: 1.1, requiredNeutralFrames: 2)
+    private var mlFrameCounter = 0
     private var returnDetector = ReturnGesture()
     private var palm: (scale: CGFloat, time: Double)?
     private var swipe = PageSwipe()
@@ -121,6 +148,33 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private func nextManualSequence() -> UInt64 {
         manualSequence += 1
         return manualSequence
+    }
+
+    func reloadTrainedModel() {
+        if let model = TCNGestureModel.loadDefault() {
+            tcnModel = model
+            mlModelLoaded = true
+            mlModelPath = model.sourcePath
+            mlGate = LiveGestureTriggerGate(
+                confidenceThreshold: max(0.72, model.recommendedThreshold),
+                requiredConsecutive: 3,
+                cooldownSeconds: 1.1,
+                requiredNeutralFrames: 2
+            )
+            liveExtractor.reset()
+            result = "Loaded trained TCN gesture model (12 classes)"
+        } else {
+            tcnModel = nil
+            mlModelLoaded = false
+            mlModelPath = nil
+        }
+    }
+
+    func cancelAutoLockWarning() {
+        walkAway.cancelWarning(at: ProcessInfo.processInfo.systemUptime)
+        awayCountdown = nil
+        awayOverlay.hide()
+        result = "Auto-lock cancelled · staying unlocked"
     }
 
     func calibrateDeskDistance() {
@@ -214,6 +268,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             airOverlay.onOpenChristmas = { [weak self] in self?.recallFromBackground() }
             airOverlay.onRequestAccessibility = { [weak self] in self?.requestAccessibilityPermission() }
             airOverlay.onStop = { [weak self] in self?.emergencyStop() }
+            awayOverlay.onCancel = { [weak self] in self?.cancelAutoLockWarning() }
+            reloadTrainedModel()
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.title = "Christmas"
             panel.isReleasedWhenClosed = false
@@ -254,6 +310,12 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         if userInitiated { userStoppedCamera = true }
         airControl.reset()
         airOverlay.hide()
+        awayOverlay.hide()
+        walkAway.reset()
+        awayCountdown = nil
+        liveExtractor.reset()
+        mlGate.reset()
+        livePrediction = nil
         returnDetector = ReturnGesture()
         swipe = PageSwipe()
         generation += 1
@@ -702,8 +764,57 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         frame = sample
         liveOperatorPalmPx = sample.operatorPalmPx
         ignoredBystanders = sample.ignoredBystanderCount
+        operatorPresent = sample.operatorPresent
+
+        // Walk-away presence guard: lock Mac after 10s continuous absence (warns at 5s)
+        if !veil.active && router.state != .stopped {
+            switch walkAway.update(operatorPresent: sample.operatorPresent, at: sample.timestamp) {
+            case .none:
+                if awayCountdown != nil {
+                    awayCountdown = nil
+                    awayOverlay.hide()
+                }
+            case let .warning(rem):
+                awayCountdown = rem
+                awayOverlay.update(secondsRemaining: rem)
+            case .lockNow:
+                awayCountdown = nil
+                awayOverlay.hide()
+                airControl.reset()
+                airOverlay.hide()
+                speaker.stop()
+                let outcome = MacScreenLocker.lockScreen(poster: airControl.poster)
+                result = "Walk-away (>10s): \(outcome.method)"
+                return
+            }
+        } else if awayCountdown != nil {
+            awayCountdown = nil
+            awayOverlay.hide()
+        }
+
         if gestureRecorder.recording {
             gestureRecorder.observe(sample)
+        }
+
+        // Live trained TCN neural network inference (~10 Hz when 30 frames buffered)
+        var mlFiredGesture: GestureClass?
+        if let tcnModel, !gestureRecorder.recording {
+            if let window = liveExtractor.push(
+                points: sample.points,
+                palmScalePx: sample.operatorPalmPx ?? sample.palmScale,
+                imageWidth: CGFloat(sample.image.width),
+                imageHeight: CGFloat(sample.image.height),
+                timestamp: sample.timestamp
+            ) {
+                mlFrameCounter += 1
+                if mlFrameCounter % 3 == 0 {
+                    let pred = tcnModel.predict(rawWindow: window)
+                    livePrediction = pred
+                    if useTrainedMLGestures && !veil.active && router.state != .stopped {
+                        mlFiredGesture = mlGate.observe(pred, at: sample.timestamp)
+                    }
+                }
+            }
         }
 
         if let scale = sample.palmScale { palm = (scale, sample.timestamp) }
@@ -712,11 +823,18 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         let ratio = sample.pinchRatio(recentPalm: palm?.scale)
         let middleRatio = sample.middlePinchRatio(recentPalm: palm?.scale)
         let scrollAnchor = sample.twoFingerScrollAnchor
-        let threeFingerAnchor = sample.threeFingerNavAnchor
+        // When trained TCN is active, let the neural network own 3-finger Space/Mission/Exposé/Back commands
+        let mlOwnsDiscrete = mlModelLoaded && useTrainedMLGestures
+        let threeFingerAnchor = mlOwnsDiscrete ? nil : sample.threeFingerNavAnchor
         currentPinchRatio = ratio
 
         let screenBounds = CGDisplayBounds(CGMainDisplayID())
         let isForeground = (window?.isKeyWindow == true && NSApp.isActive)
+
+        // Dispatch discrete commands fired by your trained TCN model
+        if let fired = mlFiredGesture, page != .train {
+            dispatchTrainedGesture(fired, isForeground: isForeground)
+        }
 
         // OUTSIDE CHRISTMAS WINDOW: Full system-wide Air Control (ballistic cursor, click, drag, 2-finger scroll, 3-finger Spaces)
         guard isForeground else {
@@ -739,7 +857,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             }
 
             // While holding open hand to return, freeze cursor movement so nothing clicks accidentally
-            let postEvents = returnProgress < 0.25
+            let postEvents = returnProgress < 0.25 && sample.operatorPresent
             let snap = airControl.process(
                 tip: sample.stableCursorPoint,
                 pinchRatio: ratio,
@@ -814,6 +932,53 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             airSnapshot = snap
             hover = nil
             status = "Air Control · \(snap.mode.rawValue)"
+        }
+    }
+
+    private func dispatchTrainedGesture(_ gesture: GestureClass, isForeground: Bool) {
+        guard airControlEnabled, !veil.active else { return }
+        switch gesture {
+        case .desktopLeft:
+            if accessibilityGranted { airControl.poster.postShortcut(.desktopLeft) }
+            lastMLAction = "ML · Desktop Left"
+            result = "Trained TCN → Desktop Left (⌃←)"
+        case .desktopRight:
+            if accessibilityGranted { airControl.poster.postShortcut(.desktopRight) }
+            lastMLAction = "ML · Desktop Right"
+            result = "Trained TCN → Desktop Right (⌃→)"
+        case .missionControl:
+            if accessibilityGranted { airControl.poster.postShortcut(.missionControl) }
+            lastMLAction = "ML · Mission Control"
+            result = "Trained TCN → Mission Control (⌃↑)"
+        case .appExpose:
+            if accessibilityGranted { airControl.poster.postShortcut(.appExpose) }
+            lastMLAction = "ML · App Exposé"
+            result = "Trained TCN → App Exposé (⌃↓)"
+        case .browserBack:
+            if accessibilityGranted { airControl.poster.postShortcut(.browserBack) }
+            lastMLAction = "ML · Back"
+            result = "Trained TCN → Browser Back (⌘[)"
+        case .openPalmStop:
+            lastMLAction = "ML · Open Palm"
+            if !isForeground {
+                recallFromBackground()
+            } else {
+                interruptAssistant()
+                speaker.stop()
+                result = "Trained TCN → Open palm stop"
+            }
+        case .thumbsUpConfirm:
+            lastMLAction = "ML · Confirmed 👍"
+            confirmAssistant()
+            result = "Trained TCN → Thumbs-up confirmed 👍"
+        case .rightClick:
+            if !isForeground && accessibilityGranted {
+                airControl.poster.rightClick(at: airSnapshot.screenPoint)
+                lastMLAction = "ML · Right Click"
+            }
+        case .idle, .pinchClick, .pinchDrag, .twoFingerScroll:
+            // Continuous cursor, pinch click/drag and 2-finger smooth scroll run at 30fps in HandControlEngine
+            break
         }
     }
 }

@@ -1107,6 +1107,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workspace.interruptAssistant = { [weak self] in
             if self?.store.snapshot.request != nil { self?.session?.globalStop() }
         }
+        workspace.confirmAssistant = { [weak self] in
+            self?.confirmAction()
+        }
         workspace.startAssistant = { [weak self] in self?.startAssistant() }
         installGlobalMonitor()
         if !demo && !focusTest && !autopilot && requestText == nil {
