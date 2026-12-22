@@ -12,10 +12,19 @@ struct WorkspaceView: View {
             HStack(spacing: 10) {
                 Image(systemName: "snowflake").foregroundStyle(frost).font(.title2)
                 Text("Christmas").font(.title2.weight(.semibold))
+                policyBadge
                 Spacer()
                 if !workspace.assistantStarted {
                     Button("Start assistant") { workspace.startAssistant() }
                 }
+                Button(role: .destructive) {
+                    workspace.emergencyStop()
+                } label: {
+                    Label("Stop", systemImage: "stop.circle.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+                .help("Independent emergency stop (⇧⌘⎋). Halts camera, replay and automation while keeping an active Ghost Shield veil.")
                 Button {
                     if workspace.running { workspace.stop() } else { workspace.start() }
                 } label: {
@@ -23,6 +32,7 @@ struct WorkspaceView: View {
                           systemImage: workspace.running ? "video.slash.fill" : "video.fill")
                 }.buttonStyle(.borderedProminent).tint(.teal)
             }.controlSize(.large)
+
             GeometryReader { geo in
                 let size = geo.size
                 ZStack {
@@ -55,6 +65,11 @@ struct WorkspaceView: View {
             .aspectRatio(4/3, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 28))
             .overlay(RoundedRectangle(cornerRadius: 28).stroke(.white.opacity(0.13)))
+
+            if workspace.desk {
+                ghostShieldStrip
+            }
+
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(workspace.result ?? workspace.selected.map { workspace.label($0) + " selected" } ?? "Point at a card and pinch")
@@ -67,15 +82,88 @@ struct WorkspaceView: View {
                     .help("Enables app launches, Safari gestures, audio and desk actions. Stops when the camera stops.")
             }
         }
-        .padding(16).frame(minWidth: 640, minHeight: 580)
+        .padding(16).frame(minWidth: 680, minHeight: 620)
         .background(night).preferredColorScheme(.dark)
+    }
+
+    private var policyBadge: some View {
+        HStack(spacing: 6) {
+            Text(workspace.router.state.rawValue.uppercased())
+                .font(.caption2.monospaced().weight(.bold))
+                .foregroundStyle(workspace.router.state == .stopped ? .orange : frost)
+            Text("·").foregroundStyle(.secondary)
+            Text(workspace.evidenceMode.rawValue)
+                .font(.caption2.monospaced().weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(.white.opacity(0.08), in: Capsule())
+    }
+
+    private var ghostShieldStrip: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("GHOST SHIELD · SYNTHETIC REPLAY")
+                    .font(.caption.monospaced().weight(.bold))
+                    .foregroundStyle(frost)
+                Spacer()
+                Picker("Walk", selection: $workspace.selectedScenario) {
+                    ForEach(GhostShieldScenario.allCases) { scenario in
+                        Text(scenario.rawValue).tag(scenario)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 190)
+                Button("Replay → Veil") {
+                    workspace.startGhostShieldReplay(workspace.selectedScenario, activateVeil: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.teal)
+                .disabled(workspace.replayRunning)
+                Button("Compare A/B/C") {
+                    workspace.runComparisonDryRun()
+                }
+                .buttonStyle(.bordered)
+            }
+            if !workspace.comparisonSummaries.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(workspace.comparisonSummaries, id: \.scenario) { summary in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(summary.scenario.rawValue).font(.caption.weight(.semibold))
+                            Text("Velocity: \(summary.velocityTriggerTime.map { String(format: "%.1fs (%.1fs lead)", $0, summary.velocityLeadSeconds ?? 0) } ?? "Quiet")")
+                                .font(.caption2.monospaced()).foregroundStyle(frost)
+                            Text("Distance: \(summary.distanceBaselineTriggerTime.map { String(format: "%.1fs", $0) } ?? "Quiet")")
+                                .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        }
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+            if let latest = workspace.router.receipts.first {
+                HStack(spacing: 6) {
+                    Text(latest.status.rawValue.uppercased())
+                        .font(.caption2.monospaced().weight(.bold))
+                        .foregroundStyle(latest.status == .executed ? frost : .orange)
+                    Text(latest.action).font(.caption.weight(.semibold))
+                    Text("— \(latest.reason)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer()
+                    Text(latest.mode.rawValue).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(10)
+        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.1)))
     }
 
     private var hint: String {
         if !workspace.pinchToOpen { return "Pinch selects. Click to run, or turn on pinch actions." }
         if workspace.page == .audio { return "System media keys require Accessibility access." }
         if workspace.page == .work { return "Safari · two fingers for scroll and tabs with assistant on." }
-        return workspace.desk ? "Shield stops the camera. Click Restore displays to return."
+        return workspace.desk ? "Shield stops the camera. Click Restore displays to return. Stop keeps active veil."
             : "Hold your open hand up in the launched app to return."
     }
 

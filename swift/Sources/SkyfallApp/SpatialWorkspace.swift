@@ -43,23 +43,45 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
     @Published private(set) var opening = false
     @Published private(set) var result: String?
-    private var palm: (scale: CGFloat, time: Double)?
-    var startAssistant: () -> Void = {}
     @Published private(set) var page = WorkspacePage.apps
-    var desk: Bool { page == .desk }
-    var browserCommand: (String) -> Void = { _ in }
-    private var stroke = BrowserStroke()
     @Published private(set) var handMap = true
     @Published private(set) var timerEnd: Date?
     @Published private(set) var timerTool: DeskTool?
-    private var swipe = PageSwipe()
+
+    // Policy router & Ghost Shield vertical slice state
+    @Published private(set) var router = ChristmasRouter()
+    @Published private(set) var evidenceMode: EvidenceMode = .unverified
+    @Published var selectedScenario: GhostShieldScenario = .walkA
+    @Published private(set) var replayRunning = false
+    @Published private(set) var replayClock: Double = 0
+    @Published private(set) var comparisonSummaries: [GhostShieldReplaySummary] = []
+
+    var desk: Bool { page == .desk }
+    var startAssistant: () -> Void = {}
+    var browserCommand: (String) -> Void = { _ in }
+    var interruptAssistant: () -> Void = {}
+
     let veil = DisplayVeil()
+    private var palm: (scale: CGFloat, time: Double)?
+    private var stroke = BrowserStroke()
+    private var swipe = PageSwipe()
     private let camera = HandCamera()
     private let beacon = ReturnBeacon()
     private var launchedPID: pid_t?
     private var recallAfter = 0.0
     private var inputAfter = 0.0
-    var interruptAssistant: () -> Void = {}
+    private var window: NSWindow?
+    private var generation = 0
+    private var pinch = PinchSelector()
+    var progress: Double { pinch.progress }
+    private var watchdog: Task<Void, Never>?
+    private var replayTask: Task<Void, Never>?
+    private var manualSequence: UInt64 = 0
+
+    private func nextManualSequence() -> UInt64 {
+        manualSequence += 1
+        return manualSequence
+    }
 
     private func recall() {
         guard running, let launchedPID,
@@ -77,24 +99,43 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         inputAfter = ProcessInfo.processInfo.systemUptime + 0.35
         pinch = PinchSelector()
     }
-    private var window: NSWindow?
-    private var generation = 0
-    private var pinch = PinchSelector()
-    var progress: Double { pinch.progress }
-    private var watchdog: Task<Void, Never>?
 
     func show() {
         if window == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 700),
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 740),
                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                  backing: .buffered, defer: false)
             veil.didRestore = { [weak self] in
-                self?.inputAfter = ProcessInfo.processInfo.systemUptime + 0.6
-                self?.result = "Displays restored"
-                self?.show()
+                guard let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if self.router.shieldActive {
+                    let event = ChristmasEvent(
+                        sessionID: "manual-control",
+                        sequence: self.nextManualSequence(),
+                        source: .manual,
+                        mode: .live,
+                        captureTime: now,
+                        receiptTime: now,
+                        expiresAt: now + 5,
+                        confidence: 1.0,
+                        payload: .manualRestore
+                    )
+                    _ = self.router.ingest(event, now: now)
+                }
+                self.inputAfter = now + 0.6
+                self.result = "Displays restored"
+                self.show()
+            }
+            veil.onCoverageChange = { [weak self] connected, covered in
+                guard let self else { return }
+                self.router.recordDisplayCoverage(
+                    connected: connected,
+                    covered: covered,
+                    at: ProcessInfo.processInfo.systemUptime
+                )
             }
             beacon.recall = { [weak self] in self?.recall() }
-            beacon.stop = { [weak self] in self?.stop() }
+            beacon.stop = { [weak self] in self?.emergencyStop() }
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.title = "Christmas"
             panel.isReleasedWhenClosed = false
@@ -137,22 +178,157 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         pinchToOpen = false
         hover = nil
         status = "Camera off"
+        if !replayRunning {
+            evidenceMode = .unverified
+        }
+    }
+
+    /// Independent emergency stop: halts camera, replays, armed room controls and assistant.
+    /// Deliberately preserves any active Ghost Shield veil until owner restoration.
+    func emergencyStop() {
+        replayTask?.cancel()
+        replayTask = nil
+        replayRunning = false
+        stop()
+        interruptAssistant()
+        let now = ProcessInfo.processInfo.systemUptime
+        let event = ChristmasEvent(
+            sessionID: "manual-control",
+            sequence: nextManualSequence(),
+            source: .manual,
+            mode: .live,
+            captureTime: now,
+            receiptTime: now,
+            expiresAt: now + 5,
+            confidence: 1.0,
+            payload: .manualStop
+        )
+        _ = router.ingest(event, now: now)
+        result = veil.active ? "Stopped automation · Ghost Shield kept active" : "Emergency stop executed"
+    }
+
+    func activateManualShield() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let event = ChristmasEvent(
+            sessionID: "manual-control",
+            sequence: nextManualSequence(),
+            source: .manual,
+            mode: .live,
+            captureTime: now,
+            receiptTime: now,
+            expiresAt: now + 5,
+            confidence: 1.0,
+            payload: .manualShield
+        )
+        let effect = router.ingest(event, now: now)
+        applyEffect(effect)
+    }
+
+    func restoreVeil() {
+        if veil.active {
+            veil.restore()
+        } else {
+            let now = ProcessInfo.processInfo.systemUptime
+            let event = ChristmasEvent(
+                sessionID: "manual-control",
+                sequence: nextManualSequence(),
+                source: .manual,
+                mode: .live,
+                captureTime: now,
+                receiptTime: now,
+                expiresAt: now + 5,
+                confidence: 1.0,
+                payload: .manualRestore
+            )
+            _ = router.ingest(event, now: now)
+        }
+    }
+
+    func runComparisonDryRun() {
+        evidenceMode = .synthetic
+        comparisonSummaries = GhostShieldScenario.allCases.map { ChristmasRouter.replayDeterministic($0) }
+        result = "Synthetic replay compared Walks A, B and C (no live actions)"
+    }
+
+    func startGhostShieldReplay(_ scenario: GhostShieldScenario, activateVeil: Bool) {
+        replayTask?.cancel()
+        router.resumeFromStopped()
+        router.predictor.reset()
+        selectedScenario = scenario
+        replayRunning = true
+        replayClock = 0
+        evidenceMode = .synthetic
+        result = "Replaying \(scenario.rawValue) (SYNTHETIC)…"
+        let sessionID = "gs01-\(UUID().uuidString.prefix(8))"
+        let events = scenario.events(sessionID: sessionID)
+        replayTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            for event in events {
+                if Task.isCancelled { break }
+                self.replayClock = event.captureTime
+                let effect = self.router.ingest(event, now: event.receiptTime)
+                if case .activateVeil = effect {
+                    if activateVeil {
+                        self.applyEffect(effect)
+                    } else {
+                        self.result = "\(scenario.rawValue): predicted shield at \(String(format: "%.1f", event.captureTime))s (dry run)"
+                    }
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(70))
+            }
+            self.replayRunning = false
+            if !self.veil.active, !Task.isCancelled {
+                self.result = "\(scenario.rawValue) complete · veil stayed quiet (SYNTHETIC)"
+            }
+        }
+    }
+
+    func applyEffect(_ effect: RouterEffect) {
+        switch effect {
+        case .none:
+            break
+        case let .activateVeil(mode, reason, leadTime):
+            replayTask?.cancel()
+            replayTask = nil
+            replayRunning = false
+            interruptAssistant()
+            stop()
+            evidenceMode = mode
+            veil.cover(mode: mode, reason: reason, leadTime: leadTime)
+            result = "\(reason) (\(mode.rawValue))"
+        case .restoreVeil:
+            if veil.active { veil.restore() }
+        case .stopAutomation:
+            stop()
+            interruptAssistant()
+        case let .executeRoomPreset(preset, mode):
+            if preset == .focusTimer {
+                timerTool = .focus
+                timerEnd = Date().addingTimeInterval(1500)
+            }
+            result = "\(preset.rawValue) executed (\(mode.rawValue))"
+        case .speakBriefing:
+            break
+        }
     }
 
     func start() {
         guard !running else { return }
+        router.resumeFromStopped()
         running = true
+        evidenceMode = .live
         status = "Starting camera…"
         let id = generation
-        Task {
+        Task { @MainActor [weak self] in
             let granted = await AVCaptureDevice.requestAccess(for: .video)
-            guard id == generation else { return }
+            guard let self, id == self.generation else { return }
             guard granted else {
-                stop()
-                status = "Allow camera access in System Settings"
+                self.stop()
+                self.status = "Allow camera access in System Settings"
                 return
             }
-            camera.start { [weak self] sample in
+            self.camera.start { [weak self] sample in
                 guard let self, id == self.generation else { return }
                 guard let sample else {
                     self.stop()
@@ -161,7 +337,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 }
                 self.update(sample)
             }
-            watchdog = Task { [weak self] in
+            self.watchdog = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(5))
                 while !Task.isCancelled, let self, id == self.generation {
                     guard let sample = self.frame,
@@ -211,9 +387,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             handMap.toggle()
             result = handMap ? "Hand map on" : "Cursor only"
         case .shield:
-            interruptAssistant()
-            stop()
-            veil.cover()
+            activateManualShield()
         }
     }
 
@@ -255,7 +429,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             if let launchedPID, sample.timestamp >= recallAfter,
                NSWorkspace.shared.frontmostApplication?.processIdentifier == launchedPID {
                 status = "Hold up an open hand to return"
-                if pinchToOpen, assistantStarted, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Safari",
+                if pinchToOpen, assistantStarted, !veil.active,
+                   NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Safari",
                    let command = stroke.command(sample) { browserCommand(command) }
                 beacon.observe(sample, screen: window?.screen)
             } else {
@@ -297,7 +472,6 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             status = "Point at a card"
         }
     }
-
 }
 
 struct HandOverlay: View {
