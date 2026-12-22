@@ -37,6 +37,27 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private var palm: (scale: CGFloat, time: Double)?
     var startAssistant: () -> Void = {}
     private let camera = HandCamera()
+    private let beacon = ReturnBeacon()
+    private var launchedPID: pid_t?
+    private var recallAfter = 0.0
+    private var inputAfter = 0.0
+    var interruptAssistant: () -> Void = {}
+
+    private func recall() {
+        guard running, let launchedPID,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == launchedPID else { return }
+        beacon.hide()
+        recallAfter = ProcessInfo.processInfo.systemUptime + 1.2
+        interruptAssistant()
+        show()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        beacon.hide()
+        launchedPID = nil
+        inputAfter = ProcessInfo.processInfo.systemUptime + 0.35
+        pinch = PinchSelector()
+    }
     private var window: NSWindow?
     private var generation = 0
     private var pinch = PinchSelector()
@@ -48,6 +69,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 670),
                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                  backing: .buffered, defer: false)
+            beacon.recall = { [weak self] in self?.recall() }
+            beacon.stop = { [weak self] in self?.stop() }
+            panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.title = "Christmas"
             panel.isReleasedWhenClosed = false
             panel.delegate = self
@@ -56,6 +80,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             panel.center()
             window = panel
         }
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
@@ -70,6 +96,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     func windowDidMiniaturize(_ notification: Notification) { stop() }
 
     func stop() {
+        beacon.hide()
+        launchedPID = nil
         generation += 1
         watchdog?.cancel()
         camera.stop()
@@ -133,11 +161,16 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         NSWorkspace.shared.openApplication(at: app.url, configuration: configuration) { [weak self] launched, error in
+            let pid = launched?.processIdentifier
             let success = error == nil && launched?.bundleURL?.standardizedFileURL.path == app.url.path
             Task { @MainActor in
                 guard let self else { return }
                 self.opening = false
                 guard self.generation == id else { return }
+                if success && self.running {
+                    self.launchedPID = pid
+                    self.recallAfter = ProcessInfo.processInfo.systemUptime + 0.55
+                }
                 self.result = success ? "Opened " + app.rawValue : "Could not open " + app.rawValue
             }
         }
@@ -146,10 +179,19 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private func update(_ sample: HandFrame) {
         guard ProcessInfo.processInfo.systemUptime - sample.timestamp < 0.5 else { return }
         frame = sample
-        guard window?.isKeyWindow == true else {
-            status = "Click here to resume gestures"
+        guard window?.isKeyWindow == true && NSApp.isActive else {
+            if let launchedPID, sample.timestamp >= recallAfter,
+               NSWorkspace.shared.frontmostApplication?.processIdentifier == launchedPID {
+                status = "Hold up an open hand to return"
+                beacon.observe(sample, screen: window?.screen)
+            } else {
+                beacon.hide()
+                status = "Gestures paused"
+            }
             return
         }
+        beacon.hide()
+        guard sample.timestamp >= inputAfter else { return }
         let target = WorkspaceApp.allCases.first { app in
             guard let tip = sample.tip else { return false }
             return abs(tip.x - app.anchor.x) < 0.115 && abs(tip.y - app.anchor.y) < 0.145
@@ -181,7 +223,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 private struct WorkspaceView: View {
     @ObservedObject var workspace: SpatialWorkspace
     private var hint: String {
-        if workspace.pinchToOpen { return "Pinch a card to launch. Return here for the next app." }
+        if workspace.pinchToOpen { return "Pinch a card to launch. Hold an open hand to return." }
         return "Pinch selects. Click a card to open it."
     }
 

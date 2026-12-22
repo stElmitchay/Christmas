@@ -1096,6 +1096,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showWorkspace() { workspace.show() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        workspace.interruptAssistant = { [weak self] in
+            if self?.store.snapshot.request != nil { self?.session?.globalStop() }
+        }
         workspace.startAssistant = { [weak self] in self?.startAssistant() }
         if !demo && !focusTest && !autopilot && requestText == nil {
             installMenuBar()
