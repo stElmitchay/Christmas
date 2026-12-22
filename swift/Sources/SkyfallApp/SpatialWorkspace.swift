@@ -41,7 +41,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published var assistantStarted = false
     @Published var airControlEnabled = true {
         didSet {
-            restartMaestro()
+            clearInput(airControlEnabled ? "Ready" : "Paused")
+            stopComparison()
         }
     }
     /// Trackpad-style ballistic relative cursor (smooth precision at low speed, fast travel on flicks).
@@ -55,8 +56,24 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var airSnapshot = AirControlSnapshot()
     let gestureRecorder = GestureDatasetRecorder()
 
-    @Published private(set) var maestroStatus = "Loading"
-    private var maestro: MaestroBridge?
+    @Published var diagnostics = false
+    @Published private(set) var inputState = "Ready"
+    @Published private(set) var inputMetrics = ""
+    @Published private(set) var lastInput = "—"
+    @Published private(set) var comparison = ""
+    @Published var pinchThreshold = 0.19 {
+        didSet { clearInput(); interaction.close = pinchThreshold }
+    }
+    private var comparisonWorker: TrackerComparison?
+    private var interaction = HandInteraction()
+    private var lastSample = 0.0
+    private var lastValid = 0.0
+    private var frontPID: pid_t?
+    private var shortcutAfter = 0.0
+    private var rateStart = 0.0
+    private var framesSeen = 0
+    private var trackedFrames = 0
+    private var rates = "Measuring"
     private var pointedAt = -Double.infinity
 
     // Walk-away presence guard (5s away -> Ghost Shield Veil with auto-reveal on sit-back-down, or OS Lock ⌃⌘Q)
@@ -120,7 +137,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     let veil = DisplayVeil()
     private let speaker = LocalBriefingSpeaker()
-    private let airControl = MaestroInput()
+    private let airControl = DesktopInput()
     private let airOverlay = AirControlOverlay()
     private let awayOverlay = AwayWarningOverlay()
     private var walkAway = WalkAwayTracker()
@@ -144,15 +161,33 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         return manualSequence
     }
 
-    func restartMaestro() {
-        maestro?.stop()
-        maestro = nil
-        maestroStatus = airControlEnabled ? "Loading" : "Paused"
-        clearInput()
+    func startComparison() {
+        guard page == .train, running, airControlEnabled, !gestureRecorder.recording else { return }
+        stopComparison()
+        do {
+            comparisonWorker = try TrackerComparison()
+            comparison = "Hold one pointing hand still…"
+        } catch { comparison = "MediaPipe unavailable" }
     }
 
-    private func clearInput() {
-        maestro?.reset()
+    private func stopComparison() {
+        if comparisonWorker != nil && comparison.hasPrefix("Hold") { comparison = "Comparison stopped" }
+        comparisonWorker?.stop()
+        comparisonWorker = nil
+    }
+
+    private func compareTrackers(_ sample: HandFrame) {
+        guard let worker = comparisonWorker else { return }
+        worker.submit(sample) { [weak self, weak worker] summary in
+            guard let self, let worker, self.comparisonWorker === worker else { return }
+            self.comparison = summary
+            self.stopComparison()
+        }
+    }
+
+    private func clearInput(_ message: String = "Ready") {
+        inputState = message
+        interaction.reset()
         airControl.reset()
         airOverlay.hide()
         hover = nil
@@ -270,6 +305,12 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                     at: ProcessInfo.processInfo.systemUptime
                 )
             }
+            airOverlay.onDesktop = { [weak self] action in
+                guard let self, self.running, self.airControlEnabled, !self.veil.active,
+                      self.router.state != .stopped, !self.gestureRecorder.recording,
+                      self.accessibilityGranted, action == .desktopLeft || action == .desktopRight else { return }
+                self.runMacShortcut(action)
+            }
             airOverlay.onOpenChristmas = { [weak self] in self?.recallFromBackground() }
             airOverlay.onRequestAccessibility = { [weak self] in self?.requestAccessibilityPermission() }
             airOverlay.onStop = { [weak self] in self?.emergencyStop() }
@@ -295,6 +336,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        stopComparison()
         clearInput()
         hover = nil
     }
@@ -319,12 +361,10 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         generation += 1
         watchdog?.cancel()
         camera.stop()
-        maestro?.stop()
-        maestro = nil
-        maestroStatus = "Loading"
+        stopComparison()
         running = false
         frame = nil
-        clearInput()
+        clearInput("Camera paused")
         selected = nil
         hover = nil
         status = "Camera paused"
@@ -612,6 +652,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             interruptAssistant()
             stop(userInitiated: false)
             evidenceMode = mode
+            clearInput("Shield")
+            stopComparison()
             veil.cover(mode: mode, reason: reason, leadTime: leadTime)
             result = "\(reason) (\(mode.rawValue))"
         case .restoreVeil:
@@ -690,6 +732,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     func switchPage(_ destination: WorkspacePage) {
         guard !veil.active, !opening else { return }
+        stopComparison()
         page = destination
         // Auto-enable live Vision body pose on Room tab (or while a room preset is armed)
         liveBodyPoseEnabled = (destination == .room) || (armedUntil != nil)
@@ -760,7 +803,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     private func update(_ sample: HandFrame) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - sample.timestamp < 0.45 else { return }
+        guard now - sample.timestamp < 0.45 else { clearInput("Stale frame"); return }
         if now - lastAccessCheck >= 1.0 {
             lastAccessCheck = now
             refreshAccessibility()
@@ -843,7 +886,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
 
         // If veiled right now (manual, approach, or away), do not run pointer/gesture/room actions
-        if veil.active { clearInput(); return }
+        if veil.active { stopComparison(); clearInput("Shield"); return }
 
         // 2. Scene 1 Live Shoulder-Surf / 2nd-Person Ghost Shield (requires owner click to restore)
         if liveBystanderShieldEnabled && router.state != .stopped {
@@ -905,90 +948,115 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
         guard running, airControlEnabled, !veil.active, router.state != .stopped,
               !gestureRecorder.recording, !opening, sample.timestamp >= inputAfter else {
-            clearInput()
+            stopComparison()
+            clearInput(airControlEnabled ? "Suspended" : "Paused")
             return
         }
-        observeMaestro(sample, foreground: window?.isKeyWindow == true && NSApp.isActive)
+        routeHand(sample)
     }
 
-    private func observeMaestro(_ sample: HandFrame, foreground: Bool) {
-        guard maestroStatus != "Unavailable" else { return }
-        if maestro == nil {
-            guard let bridge = try? MaestroBridge() else { maestroStatus = "Unavailable"; return }
-            maestro = bridge
-            bridge.submit(nil) { [weak self, weak bridge] status, _ in
-                guard let self, let bridge, self.maestro === bridge else { return }
-                self.maestroStatus = status
-            }
-            return
-        }
-        guard let bridge = maestro, maestroStatus != "Loading" else { return }
-        guard airControlEnabled, !veil.active, router.state != .stopped, !gestureRecorder.recording,
-              sample.operatorPresent, sample.faceCount <= 1, sample.foregroundHandCount == 1,
-              sample.ignoredBystanderCount == 0, sample.points[.wrist] != nil, sample.ownerMatch?.matched != false else {
-            clearInput()
-            if maestroStatus != "Waiting" { maestroStatus = "Waiting" }
-            return
-        }
+    private func routeHand(_ sample: HandFrame) {
+        let time = sample.timestamp
+        let foreground = window?.isKeyWindow == true && NSApp.isActive
+        let preview = foreground && page == .train
+        let cards = foreground && page.isCardGrid
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let originalPage = page
-        bridge.submit(sample) { [weak self, weak bridge] status, direction in
-            guard let self, let bridge, self.maestro === bridge else { return }
-            self.maestroStatus = status
-            if status == "Unavailable" { self.clearInput(); return }
-            guard self.running, self.airControlEnabled, !self.veil.active, !self.opening,
-                  self.router.state != .stopped, !self.gestureRecorder.recording,
-                  self.page == originalPage, self.operatorPresent,
-                  pid == NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                  foreground == (self.window?.isKeyWindow == true && NSApp.isActive) else {
-                self.clearInput()
-                return
-            }
-            if foreground && self.page == .train { return }
-            guard let direction else { return }
-            self.handleMaestro(direction, sample: sample, foreground: foreground)
+        if frontPID != pid || time - lastSample > 0.18 { clearInput() }
+        frontPID = pid
+        lastSample = time
+        let age = ProcessInfo.processInfo.systemUptime - time
+        let left = sample.pinchRatio(recentPalm: nil)
+        let right = sample.middlePinchRatio(recentPalm: nil)
+        framesSeen += 1
+        if sample.tip != nil { trackedFrames += 1 }
+        if time - rateStart >= 1 {
+            let elapsed = time - rateStart
+            if elapsed < 3 { rates = String(format: "%.0f fps · %.0f tips/s", Double(framesSeen)/elapsed, Double(trackedFrames)/elapsed) }
+            rateStart = time
+            framesSeen = 0
+            trackedFrames = 0
         }
-    }
-
-    private func handleMaestro(_ gesture: MaestroGesture, sample: HandFrame, foreground: Bool) {
-        if foreground && (gesture == .left || gesture == .right) {
-            let pages = WorkspacePage.allCases
-            guard let index = pages.firstIndex(of: page) else { return }
-            switchPage(pages[(index + (gesture == .left ? 1 : -1) + pages.count) % pages.count])
+        func ratio(_ value: CGFloat?) -> String { value.map { String(format: "%.2f", $0) } ?? "—" }
+        inputMetrics = "\(rates) · \(Int(age * 1000)) ms · Index \(ratio(left)) · Middle \(ratio(right))"
+        guard age < 0.12 else { clearInput("Stale frame"); return }
+        guard sample.operatorPresent, sample.faceCount <= 1, sample.ignoredBystanderCount == 0,
+              sample.foregroundHandCount <= 1, sample.ownerMatch?.matched != false else {
+            clearInput("Operator check")
             return
         }
-        if foreground && page.isCardGrid {
-            if gesture == .point {
+        if preview { compareTrackers(sample) } else if comparisonWorker != nil { stopComparison() }
+        guard sample.foregroundHandCount == 1, sample.points[.wrist] != nil,
+              left != nil || (!interaction.pressed && (sample.twoFingerScrollAnchor != nil || sample.threeFingerNavAnchor != nil)) else {
+            inputState = "Tracking gap"
+            if time - lastValid > 0.10 { clearInput("Show one hand") }
+            return
+        }
+        lastValid = time
+        let intent = interaction.read(sample)
+        if case .navigate(.some) = intent, !preview {
+            guard time >= shortcutAfter else { return }
+            shortcutAfter = time + 0.85
+        }
+        inputState = intent == .freeze ? "Pinch ready" : intent.mode.rawValue
+        var snap = AirControlSnapshot(mode: intent.mode, screenPoint: airControl.poster.currentSystemCursor ?? .zero,
+                                      active: intent != .idle, accessibilityGranted: accessibilityGranted)
+        if case .press = intent { snap.pinchProgress = 1 }
+        if case .hold = intent { snap.pinchProgress = 1 }
+        airSnapshot = snap
+        if preview {
+            inputState = "Preview · " + inputState
+            return
+        }
+        if foreground, case .navigate(let shortcut) = intent, let shortcut,
+           shortcut == .desktopLeft || shortcut == .desktopRight {
+            let pages = WorkspacePage.allCases
+            let index = pages.firstIndex(of: page) ?? 0
+            switchPage(pages[(index + (shortcut == .desktopRight ? 1 : -1) + pages.count) % pages.count])
+            return
+        }
+        if cards {
+            switch intent {
+            case .aim:
                 hover = WorkspaceApp.allCases.first { app in
                     guard let tip = sample.tip else { return false }
-                    return abs(tip.x - app.anchor.x) < 0.145 && abs(tip.y - app.anchor.y) < 0.175
+                    return abs(tip.x - app.anchor.x) < 0.14 && abs(tip.y - app.anchor.y) < 0.17
                 }
-                pointedAt = sample.timestamp
-            } else if gesture == .fist, let target = hover, sample.timestamp - pointedAt < 0.85 {
-                select(target, open: true)
-                return
-            } else if gesture != .unknown || sample.timestamp - pointedAt >= 0.85 {
-                hover = nil
+                pointedAt = time
+            case .press:
+                if let app = hover, time - pointedAt < 0.65 {
+                    lastInput = "Open " + label(app)
+                    select(app, open: true)
+                    return
+                }
+                inputState = "No target"
+            case .freeze:
+                if time - pointedAt > 0.65 { hover = nil }
+            default: hover = nil
             }
-            status = hover.map { "Make a fist to open " + label($0) } ?? "Point at a card"
+            status = hover.map { "Pinch to open " + label($0) } ?? "Point at a card"
             return
         }
-        if !foreground && gesture == .zoomOut && sample.timestamp >= recallAfter {
-            recallFromBackground()
-            return
+        var progress = 0.0
+        if !foreground, case .recall(let hold) = intent, time >= recallAfter {
+            progress = hold
+            if hold >= 1 { recallFromBackground(); return }
         }
-        guard accessibilityGranted else { clearInput(); return }
-        let snap = airControl.apply(gesture, frame: sample)
-        airSnapshot = snap
+        if accessibilityGranted {
+            let event = airControl.send(intent, at: time, bounds: CGDisplayBounds(CGMainDisplayID()))
+            airControl.refreshReleaseDeadline()
+            if !event.isEmpty && event != "Move" { lastInput = event }
+            snap.screenPoint = airControl.poster.currentSystemCursor ?? snap.screenPoint
+        } else {
+            airControl.reset()
+            inputState = "Accessibility needed"
+        }
         if !foreground {
-            airOverlay.update(snap, returnProgress: 0, showOutsideApp: true)
-            let shortcuts: [MaestroGesture: MacShortcutAction] = [
-                .left: .desktopRight, .right: .desktopLeft, .up: .missionControl, .down: .appExpose
-            ]
-            if let shortcut = shortcuts[gesture] { airControl.poster.postShortcut(shortcut) }
+            if diagnostics { snap.lastAction = inputState + " · " + lastInput }
+            airOverlay.update(snap, returnProgress: progress, showOutsideApp: true)
         }
-        status = "Maestro · " + snap.mode.rawValue
+        status = inputState
     }
+
 }
 
 struct HandOverlay: View {

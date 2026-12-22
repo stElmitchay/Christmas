@@ -15,7 +15,7 @@ enum AirGestureMode: String, Sendable, Equatable {
     case scrolling = "2-Finger Scroll"
     case spaceNav = "Swipe"
     case rightClick = "Right Click"
-    case returning = "Zoom Out"
+    case returning = "Open palm"
 }
 
 enum MacShortcutAction: String, Sendable, Equatable, CaseIterable, Identifiable {
@@ -238,6 +238,7 @@ final class AirControlOverlay: ObservableObject {
     private var reticlePanel: OverlayPanel?
     private var hudPanel: OverlayPanel?
 
+    var onDesktop: (MacShortcutAction) -> Void = { _ in }
     var onOpenChristmas: () -> Void = {}
     var onRequestAccessibility: () -> Void = {}
     var onStop: () -> Void = {}
@@ -254,7 +255,7 @@ final class AirControlOverlay: ObservableObject {
         ensurePanels()
 
         if let hudPanel, let area = NSScreen.main?.visibleFrame {
-            let w: CGFloat = next.accessibilityGranted ? 236 : 330
+            let w: CGFloat = next.accessibilityGranted ? 326 : 330
             hudPanel.setFrame(NSRect(x: area.midX - w / 2, y: area.maxY - 38, width: w, height: 32), display: true)
             if !hudPanel.isVisible { hudPanel.orderFrontRegardless() }
         }
@@ -360,7 +361,19 @@ private struct AirHUDChipView: View {
 
             Spacer(minLength: 2)
 
-            if !overlay.snapshot.accessibilityGranted {
+            if overlay.snapshot.accessibilityGranted {
+                ForEach([MacShortcutAction.desktopLeft, .desktopRight]) { action in
+                    Button { overlay.onDesktop(action) } label: {
+                        Image(systemName: action == .desktopLeft ? "chevron.left" : "chevron.right")
+                            .frame(width: 30, height: 24)
+                            .background(.white.opacity(0.10), in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(action.rawValue)
+                    .accessibilityLabel(action.rawValue)
+                }
+            } else {
                 Button("Enable") { overlay.onRequestAccessibility() }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)

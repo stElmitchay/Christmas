@@ -23,16 +23,22 @@ bash scripts/build_app.sh --release
 open build/Christmas.app
 ```
 
-Maestro is the only live hand gesture recogniser. Run `bash scripts/setup_maestro.sh` before launch. With Air Control enabled, point at a card until highlighted, then make a fist to open it. In other apps use these controls.
+Air Control uses Apple Vision hand landmarks directly in Swift. It runs without Python, network access or a presentation classifier. Use one hand at desk distance. On the launcher, point until a card highlights, then touch thumb to index finger. In other apps the same gesture works like a physical mouse.
 
-- **Point** to move the cursor, then **make a fist** to press. Relax to release, or hold and move to drag.
-- **Two fingers** move vertically to scroll.
-- **Point then zoom in** to right-click. **Zoom out** brings Christmas back.
-- **Swipe** left or right for desktops, up for Mission Control or down for App Exposé.
+| Action | Movement |
+| --- | --- |
+| Move | Point with your index finger, keeping thumb apart. Lower your hand to reposition. |
+| Click or activate a window | Point, pinch thumb and index together, then separate. An inactive window may consume the first click. |
+| Drag | Hold the pinch and move your hand. Release to drop. |
+| Right-click | After pointing, touch thumb to middle fingertip with index extended. |
+| Scroll | Raise index and middle fingers, curl the others, then move up/down or sideways. Keep thumb clear. |
+| Change desktop | Raise three fingers, curl the little finger and swipe horizontally. Alternatively pinch the floating bar’s chevrons. macOS Control–Arrow shortcuts must be enabled. |
+| Mission Control / App Exposé | Swipe three fingers up / down outside Christmas. |
+| Return to Christmas | Hold a spread palm steady for about 0.7 seconds. |
 
 System-wide clicks and scrolling require macOS Accessibility permission for Christmas (click **Enable Mac Control** in the top banner if prompted). Press **Shift-Command-Escape** or click **Stop** at any time to halt camera and Air Control independently.
 
-Swipe an upright open hand sideways across the centre or use the tabs.
+In Christmas, swipe three fingers horizontally to change pages or use the tabs. Train is preview-only.
 
 | Page | Controls |
 | --- | --- |
@@ -61,11 +67,17 @@ Ghost Shield places opaque panels on connected displays and stops the camera. It
 
 Open [Ghost Shield](experiments/ghost-shield.html) locally. Play each synthetic walk, then change the path height or warning window. The first speed estimate uses one second of motion. The rule projects a straight horizontal path at that speed. No cameras or system controls are used. Record your prediction in [the worksheet](experiments/first-walks.html).
 
-### Maestro runtime
+## Hand diagnostics
 
-Keep the development app at `build/Christmas.app` alongside the checkout. The environment and weights live in `.build/maestro`. A local Python process reads mirrored frames over a pipe, extracts MediaPipe landmarks and scores 16-frame sequences on CPU. The worker does not save or upload frames. Pausing capture or disabling Air Control stops it.
+Click the waveform beside Christmas to see delivered frames per second, detected tips per second, milliseconds from camera callback to routing, pinch ratios and the most recent command. These timings exclude sensor and display latency. A posted event does not confirm that the target accepted it.
 
-Use **Train** to preview labels without triggering actions, or **Restart Maestro** to retry after a worker failure. There is no fallback engine. The old TCN and geometry baseline run only in offline experiments. Replay checks cover those historical baselines and do not measure live Maestro accuracy.
+On **Train**, adjust Pinch (default 0.19 of palm length) while looking at the Index and Middle readings. Increase slightly for missed pinches, decrease for accidental ones. The release threshold is 0.115 higher. The slider and desk distance settings apply for the current session. Recording suspends actions. Stop, loss of tracking and the privacy veil release held input.
+
+**Compare trackers** is optional and uses the local environment from `bash scripts/setup_maestro.sh`. Keep the app in `build/Christmas.app`. With Air Control enabled and one pointing hand held still, the comparison samples 90 matched frames after warm-up. It reports tip detections and RMS distance from each tracker’s mean fingertip in pixels. Movement affects both numbers. Vision includes desk filtering. The local MediaPipe worker receives frames in memory only during comparison. It cannot control the cursor. No video is stored.
+
+### Archived gesture experiments
+
+The historical Maestro, TCN and geometry experiments are separate from live control. The original replay checks include historical baselines. They do not establish live hand-control accuracy.
 
 [Maestro](https://github.com/ntsrigaud/Maestro), I-Cheng Chang, Eder Jorvin Guerrero, Khishig Tuguldur, Neil Taison Rigaud and Sley Hortès, *Maestro: A Lightweight Hand Gesture Recognition System for Touchless Presentation Control*. Code under Apache 2.0. The [pretrained weights](https://huggingface.co/ntsrigaud/maestro-lstm-hybrid) have a separate [research-use license](https://github.com/ntsrigaud/Maestro/blob/main/MODEL_LICENSE.md). Use for non-commercial evaluation and personal experiments only. Setup retains the upstream notices. Training datasets include LD-ConGR (Liu et al., CVPR 2022), Jester (Materzynska et al., ICCVW 2019) and IPN Hand (Benitez-Garcia et al., ICPR 2020, CC BY 4.0).
 

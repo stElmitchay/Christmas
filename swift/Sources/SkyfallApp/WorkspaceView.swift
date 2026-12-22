@@ -33,6 +33,14 @@ struct WorkspaceView: View {
                 }.buttonStyle(.borderedProminent).tint(.teal)
             }.controlSize(.large)
 
+            if workspace.diagnostics {
+                HStack {
+                    Text(workspace.inputMetrics)
+                    Spacer()
+                    Text("Last · " + workspace.lastInput).foregroundStyle(frost)
+                }.font(.caption.monospaced()).padding(8).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             // Prominent 1-click Accessibility setup banner if macOS hasn't granted event control yet
             if !workspace.accessibilityGranted {
                 HStack(spacing: 10) {
@@ -70,7 +78,7 @@ struct WorkspaceView: View {
                             Button { workspace.select(app, open: true) } label: {
                                 FloatingCard(app: app, page: workspace.page,
                                              selected: workspace.selected == app,
-                                             hovering: workspace.hover == app, progress: 0,
+                                             hovering: workspace.hover == app, progress: workspace.airSnapshot.pinchProgress,
                                              handMap: workspace.handMap, timerTool: workspace.timerTool)
                                 .frame(width: size.width * 0.23, height: size.height * 0.29)
                             }
@@ -137,7 +145,7 @@ struct WorkspaceView: View {
                         .help("Covers screen after 5s away and reveals automatically when you sit back down (or OS Locks in Desk settings).")
                     Toggle("Air Control", isOn: $workspace.airControlEnabled)
                         .toggleStyle(.switch).tint(.teal)
-                        .help("Ballistic trackpad cursor, debounced click/drag, 2-finger scroll & ML gestures inside ANY app.")
+                        .help("Ballistic trackpad cursor, debounced click/drag, 2-finger scroll & three-finger swipes inside ANY app.")
                 }
             }
         }
@@ -150,7 +158,7 @@ struct WorkspaceView: View {
         case .office: "Office intelligence · anonymous tracking & walk-up briefing"
         case .room: "Cross-room signal · armed presets & stretch rejection"
         case .train: "Gesture lab · desk proximity calibration, Spaces & 30×69 landmark recorder"
-        default: "Point then make a fist to open · switch apps for system-wide Air Control"
+        default: "Point and pinch to open · switch apps for system-wide Air Control"
         }
     }
 
@@ -159,7 +167,9 @@ struct WorkspaceView: View {
             Circle()
                 .fill(workspace.accessibilityGranted ? frost : .orange)
                 .frame(width: 7, height: 7)
-            Text("Maestro · " + workspace.maestroStatus).font(.caption2.monospaced())
+            Button { workspace.diagnostics.toggle() } label: {
+                Label(workspace.inputState, systemImage: "waveform.path.ecg").font(.caption2.monospaced())
+            }.buttonStyle(.plain).help("Show hand tracking diagnostics")
             Text("·").foregroundStyle(.secondary)
             if let away = workspace.awayCountdown {
                 Text("\(workspace.awayMode == .privacyVeil ? "VEIL" : "LOCK") IN \(Int(ceil(away)))s")
@@ -284,7 +294,7 @@ struct WorkspaceView: View {
         if workspace.page == .train {
             return "Record anonymized 30×69 hand landmark windows (zero video saved), then train BiGRU/LSTM/TCN locally with PyTorch."
         }
-        return "In any app: point (ballistic trackpad) · fist to click or drag · two fingers to scroll · swipe to navigate · zoom out to return."
+        return "In any app: point (ballistic trackpad) · pinch to click · thumb + middle to right-click · 2 fingers scroll · 3 swipe · open palm returns."
     }
 
     private var backdrop: some View {
@@ -314,7 +324,7 @@ struct WorkspaceView: View {
                     .foregroundStyle(frost).shadow(color: frost, radius: 16)
             }.frame(width: 128, height: 128)
             Text(workspace.running ? "Starting camera…" : "Camera paused").font(.title3.bold())
-            Text("Video stays on this Mac.\nPoint then make a fist to click/drag · 2 fingers to scroll in any app.")
+            Text("Video stays on this Mac.\nPinch to click or drag · 2 fingers to scroll in any app.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
         }.offset(y: -16)
     }
@@ -337,7 +347,7 @@ struct WorkspaceView: View {
             }.shadow(radius: 3)
             Spacer()
             tabBar
-            Label("Point then make a fist to open · Switch apps for cursor, click, drag & 2-finger scroll", systemImage: "hand.point.up.left.fill")
+            Label("Point and pinch to open · Switch apps for cursor, click, drag & 2-finger scroll", systemImage: "hand.point.up.left.fill")
                 .font(.caption.weight(.medium)).shadow(radius: 3)
         }.padding(16)
     }
@@ -754,11 +764,18 @@ private struct TrainSceneView: View {
                         }
                         .buttonStyle(.bordered).controlSize(.small)
                         .disabled(recorder.recording || recorder.lastClipID == nil)
-                        Button("Restart Maestro") { workspace.restartMaestro() }
+                        Button("Compare trackers") { workspace.startComparison() }
                             .buttonStyle(.bordered).controlSize(.small)
-                        Spacer()
-                        Text("Maestro preview · " + workspace.maestroStatus)
+                            .disabled(recorder.recording || !workspace.running || !workspace.airControlEnabled)
+                            .help("Compare 90 stationary frames in memory with local MediaPipe. No mouse events or video files.")
                     }
+                    HStack {
+                        Text(String(format: "Pinch %.2f", workspace.pinchThreshold))
+                        Slider(value: $workspace.pinchThreshold, in: 0.10...0.35, step: 0.01)
+                        Button("Reset") { workspace.pinchThreshold = 0.19 }
+                    }.font(.caption.monospaced())
+                    Text(workspace.comparison.isEmpty ? workspace.inputMetrics : workspace.comparison)
+                        .font(.caption2.monospaced()).foregroundStyle(frost).lineLimit(2)
                 }
                 .frame(maxWidth: .infinity)
 
