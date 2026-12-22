@@ -279,19 +279,79 @@ class TCNClassifier(nn.Module):
         return self.head(self.drop(pooled))
 
 
-def augment_batch(x: torch.Tensor) -> torch.Tensor:
-    """Training-only augmentation: Gaussian jitter, scale warp, mild time shift & random joint dropout."""
-    b, t, d = x.shape
-    out = x.clone()
-    # Mild landmark noise + scale jitter
-    scale = 1.0 + (torch.rand(b, 1, 1, device=x.device) - 0.5) * 0.16
-    out = out * scale + torch.randn_like(out) * 0.04
-    # Random temporal shift (-2..+2 frames)
-    shift = int(torch.randint(-2, 3, (1,)).item())
+def preprocess_windows(x_raw: np.ndarray) -> np.ndarray:
+    """Convert raw 30x69 windows into distance-invariant features:
+    replace static camera distance (col 65: palm_norm) with frame-to-frame depth velocity d(palm)/dt
+    so the model cannot memorize sitting distance from one session."""
+    out = x_raw.copy()
+    palm = out[:, :, 65]
+    d_palm = np.zeros_like(palm)
+    d_palm[:, 1:] = (palm[:, 1:] - palm[:, :-1]) * 30.0
+    out[:, :, 65] = np.clip(d_palm, -3.0, 3.0)
+    return out
+
+
+SYMMETRIC_CLASS_IDS = {
+    CLASS_TO_IDX[name]
+    for name in [
+        "idle", "pinch_click", "pinch_drag", "right_click",
+        "two_finger_scroll", "mission_control", "app_expose",
+        "open_palm_stop", "thumbs_up_confirm",
+    ]
+}
+
+
+def augment_raw_batch(x_raw: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Training-only domain generalization augmentations in RAW wrist-centered coordinates
+    (BEFORE z-score standardization so mirroring & rotation are geometrically exact around wrist (0,0)):
+    - 50% exact horizontal mirror (left <-> right hand) on symmetric classes
+    - Random 2D hand rotation (±15°) across all 21 wrist-centered (dx, dy) joints & velocity (vx, vy)
+    - Mild landmark noise + scale warp + session bias drift
+    - Mild temporal shift (-3..+3 frames) + random single-joint occlusion dropout."""
+    b, t, d = x_raw.shape
+    out = x_raw.clone()
+
+    # 1. Exact horizontal mirror around wrist origin (0,0) on symmetric classes
+    sym_mask = torch.tensor([int(lbl.item()) in SYMMETRIC_CLASS_IDS for lbl in y], device=x_raw.device)
+    flip_mask = sym_mask & (torch.rand(b, device=x_raw.device) < 0.5)
+    if flip_mask.any():
+        out[flip_mask, :, 0:63:3] = -out[flip_mask, :, 0:63:3]
+        out[flip_mask, :, 63:64] = -out[flip_mask, :, 63:64]
+        # Mirror atan2(dy, dx): angle' = pi - angle (wrapped to [-pi, pi])
+        ang = out[flip_mask, :, 68:69]
+        mirrored = math.pi - ang
+        mirrored = torch.atan2(torch.sin(mirrored), torch.cos(mirrored))
+        out[flip_mask, :, 68:69] = mirrored
+
+    # 2. Exact 2D rotation (±15°) around wrist origin (0,0)
+    theta = (torch.rand(b, 1, device=x_raw.device) - 0.5) * (2.0 * math.radians(15.0))
+    cos_t = torch.cos(theta).unsqueeze(-1)
+    sin_t = torch.sin(theta).unsqueeze(-1)
+    xs_j = out[:, :, 0:63:3]
+    ys_j = out[:, :, 1:63:3]
+    out[:, :, 0:63:3] = xs_j * cos_t - ys_j * sin_t
+    out[:, :, 1:63:3] = xs_j * sin_t + ys_j * cos_t
+    vx = out[:, :, 63:64]
+    vy = out[:, :, 64:65]
+    out[:, :, 63:64] = vx * cos_t - vy * sin_t
+    out[:, :, 64:65] = vx * sin_t + vy * cos_t
+    ang_rot = out[:, :, 68:69] + theta.unsqueeze(-1)
+    out[:, :, 68:69] = torch.atan2(torch.sin(ang_rot), torch.cos(ang_rot))
+
+    # 3. Mild scale warp on relative coords & velocities + noise
+    scale = 1.0 + (torch.rand(b, 1, 1, device=x_raw.device) - 0.5) * 0.22
+    out[:, :, 0:63:3] *= scale
+    out[:, :, 1:63:3] *= scale
+    out[:, :, 63:65] *= scale
+    out = out + torch.randn_like(out) * 0.035
+
+    # 4. Random temporal shift (-3..+3 frames)
+    shift = int(torch.randint(-3, 4, (1,)).item())
     if shift != 0:
         out = torch.roll(out, shifts=shift, dims=1)
-    # Random single-joint occlusion dropout (10% chance per sample)
-    drop_mask = torch.rand(b, device=x.device) < 0.15
+
+    # 5. Random single-joint occlusion dropout (18% chance per sample)
+    drop_mask = torch.rand(b, device=x_raw.device) < 0.18
     if drop_mask.any():
         j = int(torch.randint(1, 21, (1,)).item())
         out[drop_mask, :, j * 3 : j * 3 + 3] = 0.0
@@ -361,17 +421,18 @@ def threshold_sweep(y_true: np.ndarray, probs: np.ndarray) -> List[Dict[str, obj
     return rows
 
 
-def export_tcn_json(
-    model: TCNClassifier,
+def export_model_json(
+    architecture: str,
+    model: nn.Module,
     mean: np.ndarray,
     std: np.ndarray,
     recommended_threshold: float,
     out_path: Path,
 ) -> str:
-    """Export compact TCN weights + train-only normalization to portable JSON for native Swift inference."""
+    """Export compact model weights + train-only normalization to portable JSON for native Swift inference."""
     state = {k: v.detach().cpu().tolist() for k, v in model.state_dict().items()}
     payload = {
-        "architecture": "TCNClassifier_v1",
+        "architecture": architecture,
         "window_len": WINDOW_LEN,
         "feat_dim": FEAT_DIM,
         "classes": CLASSES,
@@ -388,21 +449,26 @@ def export_tcn_json(
 def train_and_eval(
     name: str,
     model: nn.Module,
-    x_train: np.ndarray,
+    x_train_proc: np.ndarray,
     y_train: np.ndarray,
     x_dev: np.ndarray,
     y_dev: np.ndarray,
+    mean: np.ndarray,
+    std: np.ndarray,
     epochs: int,
     device: torch.device,
 ) -> Tuple[Dict[str, object], nn.Module, np.ndarray]:
     model = model.to(device)
-    # Inverse-frequency class weights (clipped for stability)
+    mean_t = torch.from_numpy(mean.astype(np.float32)).to(device)
+    std_t = torch.from_numpy(std.astype(np.float32)).to(device)
+    # Inverse-frequency class weights + explicit idle safety boost (false triggers cost more than misses)
     counts = np.bincount(y_train, minlength=len(CLASSES)).astype(np.float32)
     weights = np.where(counts > 0, len(y_train) / (len(CLASSES) * np.maximum(counts, 1.0)), 1.0)
-    weights = np.clip(weights, 0.4, 3.0)
-    loss_fn = nn.CrossEntropyLoss(weight=torch.from_numpy(weights).to(device))
+    weights[CLASS_TO_IDX["idle"]] *= 2.0
+    weights = np.clip(weights, 0.5, 3.5)
+    loss_fn = nn.CrossEntropyLoss(weight=torch.from_numpy(weights).to(device), label_smoothing=0.03)
 
-    ds = TensorDataset(torch.from_numpy(x_train), torch.from_numpy(y_train))
+    ds = TensorDataset(torch.from_numpy(x_train_proc.astype(np.float32)), torch.from_numpy(y_train))
     loader = DataLoader(ds, batch_size=32, shuffle=True)
     opt = torch.optim.AdamW(model.parameters(), lr=2.5e-3, weight_decay=1.5e-2)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
@@ -417,8 +483,10 @@ def train_and_eval(
         model.train()
         loss_sum = 0.0
         steps = 0
-        for bx, by in loader:
-            bx, by = augment_batch(bx.to(device)), by.to(device)
+        for bx_raw, by in loader:
+            by = by.to(device)
+            bx_aug = augment_raw_batch(bx_raw.to(device), by)
+            bx = (bx_aug - mean_t) / std_t
             opt.zero_grad()
             loss = loss_fn(model(bx), by)
             loss.backward()
@@ -529,11 +597,13 @@ def main() -> None:
     x_train_raw, y_train = xs[train_mask], ys[train_mask]
     x_dev_raw, y_dev = xs[dev_mask], ys[dev_mask]
 
-    # Fit feature standardization strictly on TRAIN only (zero leakage)
-    mean = x_train_raw.mean(axis=(0, 1), keepdims=True)
-    std = np.maximum(x_train_raw.std(axis=(0, 1), keepdims=True), 1e-3)
-    x_train = ((x_train_raw - mean) / std).astype(np.float32)
-    x_dev = ((x_dev_raw - mean) / std).astype(np.float32)
+    # Distance-invariant preprocessing + train-only standardization (zero leakage)
+    x_train_proc = preprocess_windows(x_train_raw)
+    x_dev_proc = preprocess_windows(x_dev_raw)
+    mean = x_train_proc.mean(axis=(0, 1), keepdims=True)
+    std = np.maximum(x_train_proc.std(axis=(0, 1), keepdims=True), 1e-3)
+    x_train = ((x_train_proc - mean) / std).astype(np.float32)
+    x_dev = ((x_dev_proc - mean) / std).astype(np.float32)
 
     print(
         f"==> Mode: {mode} | Device: {device} | Classes: {len(CLASSES)} | "
@@ -561,7 +631,7 @@ def main() -> None:
         ("TCN", TCNClassifier),
     ]:
         set_seed(args.seed)
-        metrics, model, _ = train_and_eval(name, ctor(), x_train, y_train, x_dev, y_dev, args.epochs, device)
+        metrics, model, _ = train_and_eval(name, ctor(), x_train_proc, y_train, x_dev, y_dev, mean, std, args.epochs, device)
         results.append(metrics)
         trained_models[name] = model
         if float(metrics["macro_f1"]) > best_f1:
@@ -592,23 +662,25 @@ def main() -> None:
     out_dir = args.runs_dir / f"gesture_{mode.lower()}_{int(time.time())}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Export portable TCN JSON for native Swift inference
-    tcn_export_sha: Optional[str] = None
-    if "TCN" in trained_models:
-        tcn_metrics = next(r for r in results if r["model"] == "TCN")
-        sweep = tcn_metrics.get("threshold_sweep", [])
-        # Pick highest threshold keeping macro-F1 within 0.01 of peak to minimize idle false activations
-        peak = max((row["macro_f1"] for row in sweep), default=0.0)
-        rec_thr = max((row["threshold"] for row in sweep if row["macro_f1"] >= peak - 0.01), default=0.75)
-        tcn_export_sha = export_tcn_json(
-            trained_models["TCN"], mean, std, rec_thr, out_dir / "tcn_gesture_model.json"
-        )
+    # Export portable JSON weights for native Swift inference (BiGRU winner + TCN fallback)
+    exported_models: Dict[str, str] = {}
+    for export_name, arch_tag in [("BiGRU", "BiGRUClassifier_v1"), ("TCN", "TCNClassifier_v1")]:
+        if export_name in trained_models:
+            m_entry = next(r for r in results if r["model"] == export_name)
+            sweep = m_entry.get("threshold_sweep", [])
+            peak = max((row["macro_f1"] for row in sweep), default=0.0)
+            rec_thr = max((row["threshold"] for row in sweep if row["macro_f1"] >= peak - 0.015), default=0.75)
+            sha = export_model_json(
+                arch_tag, trained_models[export_name], mean, std, rec_thr,
+                out_dir / f"{export_name.lower()}_gesture_model.json"
+            )
+            exported_models[export_name] = sha
 
     # Optional sealed final evaluation
     final_eval_report = None
     if args.final_eval and eval_mask.any():
         x_eval_raw, y_eval = xs[eval_mask], ys[eval_mask]
-        x_eval = ((x_eval_raw - mean) / std).astype(np.float32)
+        x_eval = ((preprocess_windows(x_eval_raw) - mean) / std).astype(np.float32)
         if best_name == "RuleBaseline":
             ev_preds = rule_baseline_predict(x_eval_raw)
         else:
@@ -632,7 +704,7 @@ def main() -> None:
         "dev_sessions": sorted(dev_sessions),
         "eval_sessions": sorted(eval_sessions),
         "winner": best_name,
-        "tcn_export_sha256": tcn_export_sha,
+        "exported_models_sha256": exported_models,
         "results": results,
         "final_eval": final_eval_report,
     }
