@@ -28,3 +28,35 @@ artifacts/
 *.mlpackage/
 *.mlmodel*
 *.safetensors
+/build/
+/.venv-litert/
+/models/
+/litert-config.json
+/.build/
+/swift/.build/
+.DS_Store
+*.log
+
+# Local-only lint input (CI reads the same patterns from the NAME_DENYLIST
+# secret).
+/config/denylist.local
+
+# Rendered views of the app: SkyfallApp --snapshots, --onboarding-snapshots.
+/bench/gui/
+
+# Voice fixtures: 50 MB of synthesized speech, regenerated locally with
+# scripts/make_voice_wavs.sh; the raw per-run JSONL stays out too.
+/bench/voice/wavs/
+/bench/voice/echo-reply.wav
+*.jsonl
+
+# Natural-command fixtures: 24 kHz speech rendered by
+# scripts/make_natural_wavs.sh from bench/natural/manifest.json.
+/bench/natural/wavs/
+
+# Claude Code local skill symlinks
+/.claude/
+
+# Agent skills installed locally by the skills CLI
+/.agents/
+/skills-lock.json
