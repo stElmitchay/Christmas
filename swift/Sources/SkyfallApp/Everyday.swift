@@ -2,7 +2,7 @@ import AppKit
 import Vision
 
 enum WorkspacePage: String, CaseIterable {
-    case apps = "Apps", work = "Work", audio = "Audio", desk = "Desk"
+    case apps = "Apps", work = "Work", audio = "Audio", desk = "Desk", office = "Office", room = "Room"
 
     var symbol: String {
         switch self {
@@ -10,6 +10,15 @@ enum WorkspacePage: String, CaseIterable {
         case .work: "briefcase.fill"
         case .audio: "speaker.wave.2.fill"
         case .desk: "slider.horizontal.3"
+        case .office: "building.2.fill"
+        case .room: "figure.wave"
+        }
+    }
+
+    var isCardGrid: Bool {
+        switch self {
+        case .apps, .work, .audio, .desk: true
+        case .office, .room: false
         }
     }
 }

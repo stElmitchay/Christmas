@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deterministic synthetic replay & policy invariant verification.
+# Deterministic synthetic replay & policy invariant verification across all four scenes.
 # Compiles directly with swiftc (works on CommandLineTools without Xcode XCTest).
 set -euo pipefail
 
@@ -26,7 +26,7 @@ private func check(_ condition: Bool, _ label: String) {
     }
 }
 
-print("==> Synthetic replay & policy verification (SYNTHETIC ONLY — no live capture)")
+print("==> Synthetic replay & policy verification across all 4 scenes (SYNTHETIC ONLY — no live capture)")
 
 // 1. Strict JSON decoder rejects unknown top-level keys
 do {
@@ -91,29 +91,29 @@ do {
           "Rejects stale expired event")
 }
 
-// 3. GS-01 Walks A, B, C deterministic replay
+// 3. Scene 1 · Ghost Shield GS-01 Walks A, B, C deterministic replay
 do {
     let a1 = ChristmasRouter.replayDeterministic(.walkA)
     let a2 = ChristmasRouter.replayDeterministic(.walkA)
     check(a1.velocityTriggerTime == a2.velocityTriggerTime &&
           a1.receipts.map(\.action) == a2.receipts.map(\.action) &&
           a1.receipts.map(\.status) == a2.receipts.map(\.status),
-          "Deterministic replay yields identical order and receipts across runs")
+          "Scene 1: Deterministic replay yields identical order and receipts across runs")
     check(abs((a1.velocityTriggerTime ?? -1) - 1.0) < 0.05 &&
           abs((a1.velocityLeadSeconds ?? -1) - 2.0) < 0.05 &&
           a1.finalState == .shielded,
-          "Walk A triggers veil at 1.0s with 2.0s predicted lead")
+          "Scene 1: Walk A triggers veil at 1.0s with 2.0s predicted lead")
 
     let b = ChristmasRouter.replayDeterministic(.walkB)
     check(b.velocityTriggerTime == nil && b.distanceBaselineTriggerTime != nil && b.finalState == .idle,
-          "Walk B stays quiet on constant-velocity while distance baseline false-alarms")
+          "Scene 1: Walk B stays quiet on constant-velocity while distance baseline false-alarms")
 
     let c = ChristmasRouter.replayDeterministic(.walkC)
     check(abs((c.velocityTriggerTime ?? -1) - 1.0) < 0.05 && c.finalState == .shielded,
-          "Walk C triggers at 1.0s before future stop at (2, 0.5) is observable")
+          "Scene 1: Walk C triggers at 1.0s before future stop at (2, 0.5) is observable")
 }
 
-// 4. Emergency stop preserves active Ghost Shield veil
+// 4. Independent stop preserves active Ghost Shield veil & suppresses briefings
 do {
     var router = ChristmasRouter()
     let shield = ChristmasEvent(
@@ -123,8 +123,16 @@ do {
     )
     _ = router.ingest(shield, now: 1.0)
 
+    let briefingWhileShielded = ChristmasEvent(
+        sessionID: "s1", sequence: 2, source: .manual, mode: .synthetic,
+        captureTime: 1.5, receiptTime: 1.5, expiresAt: 5.0, confidence: 1.0,
+        payload: .officeBriefingRequest
+    )
+    check(router.ingest(briefingWhileShielded, now: 1.5) == .none,
+          "Walk-up briefing is suppressed while Ghost Shield is active")
+
     let stop = ChristmasEvent(
-        sessionID: "s1", sequence: 2, source: .manual, mode: .live,
+        sessionID: "s1", sequence: 3, source: .manual, mode: .live,
         captureTime: 2.0, receiptTime: 2.0, expiresAt: 5.0, confidence: 1.0,
         payload: .manualStop
     )
@@ -133,7 +141,7 @@ do {
           "Emergency stop halts automation while preserving active Ghost Shield veil")
 
     let restore = ChristmasEvent(
-        sessionID: "s1", sequence: 3, source: .manual, mode: .live,
+        sessionID: "s1", sequence: 4, source: .manual, mode: .live,
         captureTime: 3.0, receiptTime: 3.0, expiresAt: 8.0, confidence: 1.0,
         payload: .manualRestore
     )
@@ -141,43 +149,7 @@ do {
           "Owner restore clears Ghost Shield veil and returns to idle")
 }
 
-// 5. High confidence cannot bypass arming; one-shot disarm prevents repeats
-do {
-    var router = ChristmasRouter()
-    let unArmed = ChristmasEvent(
-        sessionID: "s1", sequence: 1, source: .syntheticReplay, mode: .synthetic,
-        captureTime: 1.0, receiptTime: 1.01, expiresAt: 3.0, confidence: 0.99,
-        payload: .crossRoomSignal(preset: .lightFocus, holdSeconds: 1.5, torsoNormalizedHeight: 0.8)
-    )
-    check(router.ingest(unArmed, now: 1.05) == .none,
-          "Disarmed cross-room signal denied despite 0.99 confidence")
-
-    let arm = ChristmasEvent(
-        sessionID: "s1", sequence: 2, source: .manual, mode: .live,
-        captureTime: 2.0, receiptTime: 2.0, expiresAt: 5.0, confidence: 1.0,
-        payload: .armRoom(preset: .lightFocus, armExpiresAt: 62.0)
-    )
-    _ = router.ingest(arm, now: 2.0)
-
-    let first = ChristmasEvent(
-        sessionID: "s1", sequence: 3, source: .syntheticReplay, mode: .synthetic,
-        captureTime: 3.0, receiptTime: 3.01, expiresAt: 5.0, confidence: 0.95,
-        payload: .crossRoomSignal(preset: .lightFocus, holdSeconds: 1.4, torsoNormalizedHeight: 0.7)
-    )
-    check(router.ingest(first, now: 3.05) == .executeRoomPreset(preset: .lightFocus, mode: .synthetic) &&
-          router.armedPreset == nil,
-          "Armed deliberate hold executes once and disarms automatically")
-
-    let repeatSig = ChristmasEvent(
-        sessionID: "s1", sequence: 4, source: .syntheticReplay, mode: .synthetic,
-        captureTime: 5.0, receiptTime: 5.01, expiresAt: 7.0, confidence: 0.99,
-        payload: .crossRoomSignal(preset: .lightFocus, holdSeconds: 1.5, torsoNormalizedHeight: 0.8)
-    )
-    check(router.ingest(repeatSig, now: 5.05) == .none,
-          "Repeat cross-room signal denied after automatic disarm")
-}
-
-// 6. Display coverage warning
+// 5. Display coverage warning
 do {
     var router = ChristmasRouter()
     let shield = ChristmasEvent(
@@ -191,6 +163,124 @@ do {
           "Incomplete multi-display coverage is flagged honestly")
 }
 
+// 6. Scene 2 · Office Intelligence tracker, occlusion & chronological forecast
+do {
+    var tracker = OfficeTracker(baselineOccupancy: 1, mode: .synthetic)
+    let session = OfficeReplayScenario.syntheticSession()
+    var sawUnknownDuringOcclusion = false
+    for pt in session {
+        tracker.ingest(pt)
+        if pt.occluded {
+            if !tracker.metrics.coverageKnown && tracker.metrics.meetingRoomOccupied == nil {
+                sawUnknownDuringOcclusion = true
+            }
+        }
+    }
+    check(tracker.metrics.entries == 3 && tracker.metrics.exits == 1,
+          "Scene 2: Counts entries (3 including re-entry) and exits (1) accurately")
+    check(tracker.metrics.doorwayPausesIgnored >= 1,
+          "Scene 2: Ignores doorway hesitation/pause without double-counting")
+    check(tracker.metrics.currentOccupancy == 3,
+          "Scene 2: Reconciles occupancy from known baseline (1 + 3 - 1 = 3)")
+    check(sawUnknownDuringOcclusion && tracker.metrics.coverageKnown && tracker.metrics.meetingRoomOccupied == true,
+          "Scene 2: Reports unknown meeting-room availability when obscured and recovers")
+
+    let fc = OfficeForecaster.evaluate(mode: .synthetic)
+    check(fc.evalSampleCount == 12 && fc.persistenceMAE.isFinite && fc.laggedRegressionMAE.isFinite,
+          "Scene 2: Chronological persistence vs lagged regression forecast evaluates cleanly (n=12)")
+    check(fc.unusualTrafficNow,
+          "Scene 2: Rolling median/MAD detects synthetic arrival spike")
+
+    let brief = OfficeBriefing.summaryText(metrics: tracker.metrics, forecast: fc)
+    check(brief.contains("Synthetic office briefing") && brief.contains("3 entries and 1 exits"),
+          "Scene 2: Walk-up briefing matches displayed counts and synthetic label")
+}
+
+// 7. Scene 4 · Cross-room torso-normalized pose filter & armed one-shot policy
+do {
+    // Ordinary stretch ignored
+    var stretchDet = CrossRoomDetector()
+    var stretchTriggered = false
+    var sawStretchIgnored = false
+    for s in CrossRoomScenario.ordinaryStretch.samples() {
+        let a = stretchDet.update(s)
+        if case .triggered = a { stretchTriggered = true }
+        if a == .ordinaryStretchIgnored { sawStretchIgnored = true }
+    }
+    check(!stretchTriggered && sawStretchIgnored,
+          "Scene 4: Ordinary wide stretch is ignored and never triggers")
+
+    // Cropped bystander rejected
+    var cropDet = CrossRoomDetector()
+    var cropTriggered = false
+    var sawCropRejected = false
+    for s in CrossRoomScenario.croppedBystander.samples() {
+        let a = cropDet.update(s)
+        if case .triggered = a { cropTriggered = true }
+        if a == .rejectedCropped { sawCropRejected = true }
+    }
+    check(!cropTriggered && sawCropRejected,
+          "Scene 4: Cropped upper body without hips is rejected")
+
+    // Multi-person ambiguous frame rejected
+    var groupDet = CrossRoomDetector()
+    let multi = BodyPoseSample(
+        time: 0.1, leftShoulder: CGPoint(x: 0.4, y: 0.4), rightShoulder: CGPoint(x: 0.5, y: 0.4),
+        leftHip: CGPoint(x: 0.4, y: 0.65), rightHip: CGPoint(x: 0.5, y: 0.65),
+        leftWrist: CGPoint(x: 0.4, y: 0.2), rightWrist: CGPoint(x: 0.5, y: 0.6), personCount: 2
+    )
+    check(groupDet.update(multi) == .rejectedAmbiguousGroup,
+          "Scene 4: Ambiguous multi-person frame is rejected")
+
+    // Deliberate hold triggers once, disarmed signal denied, armed signal executes once & disarms
+    var sigDet = CrossRoomDetector()
+    var triggers = 0
+    var holdCaptured = 0.0
+    var heightCaptured = 0.0
+    for s in CrossRoomScenario.deliberateSignal.samples() {
+        if case let .triggered(h, nh) = sigDet.update(s) {
+            triggers += 1
+            holdCaptured = h
+            heightCaptured = nh
+        }
+    }
+    check(triggers == 1 && holdCaptured >= 1.2,
+          "Scene 4: Deliberate single-arm hold triggers exactly once after >=1.2s")
+
+    var router = ChristmasRouter()
+    let unArmed = ChristmasEvent(
+        sessionID: "r1", sequence: 1, source: .syntheticReplay, mode: .synthetic,
+        captureTime: 1.0, receiptTime: 1.01, expiresAt: 3.0, confidence: 0.99,
+        payload: .crossRoomSignal(preset: .lightFocus, holdSeconds: holdCaptured, torsoNormalizedHeight: heightCaptured)
+    )
+    check(router.ingest(unArmed, now: 1.05) == .none,
+          "Scene 4: Disarmed signal denied despite 0.99 confidence")
+
+    let arm = ChristmasEvent(
+        sessionID: "r1", sequence: 2, source: .manual, mode: .live,
+        captureTime: 2.0, receiptTime: 2.0, expiresAt: 5.0, confidence: 1.0,
+        payload: .armRoom(preset: .lightFocus, armExpiresAt: 62.0)
+    )
+    _ = router.ingest(arm, now: 2.0)
+
+    let armedTrigger = ChristmasEvent(
+        sessionID: "r1", sequence: 3, source: .syntheticReplay, mode: .synthetic,
+        captureTime: 3.0, receiptTime: 3.01, expiresAt: 5.0, confidence: 0.94,
+        payload: .crossRoomSignal(preset: .lightFocus, holdSeconds: holdCaptured, torsoNormalizedHeight: heightCaptured)
+    )
+    check(router.ingest(armedTrigger, now: 3.05) == .executeRoomPreset(preset: .lightFocus, mode: .synthetic) &&
+          router.armedPreset == nil,
+          "Scene 4: Armed deliberate hold executes once and auto-disarms")
+
+    let repeatSig = ChristmasEvent(
+        sessionID: "r1", sequence: 4, source: .syntheticReplay, mode: .synthetic,
+        captureTime: 5.0, receiptTime: 5.01, expiresAt: 7.0, confidence: 0.99,
+        payload: .crossRoomSignal(preset: .lightFocus, holdSeconds: holdCaptured, torsoNormalizedHeight: heightCaptured)
+    )
+    check(router.ingest(repeatSig, now: 5.05) == .none,
+          "Scene 4: Repeat signal denied after auto-disarm")
+}
+
 print("==> Summary: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
 SWIFT
@@ -198,6 +288,8 @@ SWIFT
 swiftc -swift-version 6 \
     -module-cache-path /tmp/christmas-clang-cache \
     "$src/ChristmasPolicy.swift" \
+    "$src/OfficeIntelligence.swift" \
+    "$src/CrossRoomControl.swift" \
     "$tmp/main.swift" \
     -o "$tmp/verify_replay"
 

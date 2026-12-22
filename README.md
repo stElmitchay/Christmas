@@ -32,7 +32,17 @@ Swipe an upright open hand sideways across the centre or use the tabs.
 | Apps | Calculator, Clock, Dictionary and Chess |
 | Work | Finder, Notes, Safari and Calendar |
 | Audio | Volume down, volume up, mute and play/pause. Uses system media keys and requires Accessibility. |
-| Desk | 25-minute focus or 5-minute break countdown, hand overlay and manual Ghost Shield. Select the active timer again to clear it. |
+| Desk | 25-minute focus or 5-minute break countdown, hand overlay, manual Ghost Shield and GS-01 synthetic walk replay (Walks A/B/C velocity vs distance baseline) with policy receipts. |
+| Office | Anonymous floor tracker replay, doorway crossing count (pauses ignored, re-entry tracked separately from unique people), occupancy, meeting-room unknown-coverage indicator, 15-minute bins with rolling median/MAD + persistence vs lagged regression comparison, and local 5-second spoken briefing. |
+| Room | Cross-room torso-normalized pose filter replay (ordinary stretch ignored, cropped/group rejected, deliberate hold triggers once), local arming with expiry and auto-disarm, and simulated light/status adapters alongside live local presets. |
+
+Run deterministic synthetic replay checks across all four scenes without live capture:
+
+```sh
+bash scripts/verify_replay.sh
+```
+
+Shift-Command-Escape, the Stop button and the menu bar Stop automation item work independently of the Skyfall assistant. Stopping automation halts camera, replays, briefings and armed presets while preserving any active Ghost Shield veil until owner restoration.
 
 With the camera running, hold an open hand steady for about 0.7 seconds while the launched app is frontmost to return. A floating indicator shows progress and includes a camera stop button. Background gestures pause in unrelated apps. Close or minimize Christmas to stop capture.
 

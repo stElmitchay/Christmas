@@ -24,7 +24,7 @@ struct WorkspaceView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.orange)
-                .help("Independent emergency stop (⇧⌘⎋). Halts camera, replay and automation while keeping an active Ghost Shield veil.")
+                .help("Independent emergency stop (⇧⌘⎋). Halts camera, replay, briefing and automation while keeping an active Ghost Shield veil.")
                 Button {
                     if workspace.running { workspace.stop() } else { workspace.start() }
                 } label: {
@@ -37,27 +37,45 @@ struct WorkspaceView: View {
                 let size = geo.size
                 ZStack {
                     backdrop
-                    if let frame = workspace.frame {
-                        Image(decorative: frame.image, scale: 1).resizable()
-                        LinearGradient(colors: [.black.opacity(0.58), .clear, .clear, .black.opacity(0.7)],
-                                       startPoint: .top, endPoint: .bottom)
-                    } else { idle }
-                    chrome
-                    ForEach(WorkspaceApp.allCases, id: \.self) { app in
-                        Button { workspace.select(app, open: true) } label: {
-                            FloatingCard(app: app, page: workspace.page,
-                                         selected: workspace.selected == app,
-                                         hovering: workspace.hover == app, progress: workspace.progress,
-                                         handMap: workspace.handMap, timerTool: workspace.timerTool)
-                            .frame(width: size.width * 0.23, height: size.height * 0.29)
+                    if workspace.page.isCardGrid {
+                        if let frame = workspace.frame {
+                            Image(decorative: frame.image, scale: 1).resizable()
+                            LinearGradient(colors: [.black.opacity(0.58), .clear, .clear, .black.opacity(0.7)],
+                                           startPoint: .top, endPoint: .bottom)
+                        } else { idle }
+                        chrome
+                        ForEach(WorkspaceApp.allCases, id: \.self) { app in
+                            Button { workspace.select(app, open: true) } label: {
+                                FloatingCard(app: app, page: workspace.page,
+                                             selected: workspace.selected == app,
+                                             hovering: workspace.hover == app, progress: workspace.progress,
+                                             handMap: workspace.handMap, timerTool: workspace.timerTool)
+                                .frame(width: size.width * 0.23, height: size.height * 0.29)
+                            }
+                            .buttonStyle(.plain)
+                            .id(workspace.label(app))
+                            .transition(reduceMotion ? .identity : .scale(scale: 0.82).combined(with: .opacity))
+                            .position(x: size.width * app.anchor.x, y: size.height * app.anchor.y)
                         }
-                        .buttonStyle(.plain)
-                        .id(workspace.label(app))
-                        .transition(reduceMotion ? .identity : .scale(scale: 0.82).combined(with: .opacity))
-                        .position(x: size.width * app.anchor.x, y: size.height * app.anchor.y)
-                    }
-                    if let frame = workspace.frame {
-                        HandOverlay(frame: frame, showMap: workspace.handMap).allowsHitTesting(false)
+                        if let frame = workspace.frame {
+                            HandOverlay(frame: frame, showMap: workspace.handMap).allowsHitTesting(false)
+                        }
+                    } else if workspace.page == .office {
+                        VStack(spacing: 0) {
+                            OfficeSceneView(workspace: workspace)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 14)
+                            Spacer(minLength: 6)
+                            tabBar.padding(.bottom, 12)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            RoomSceneView(workspace: workspace)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 14)
+                            Spacer(minLength: 6)
+                            tabBar.padding(.bottom, 12)
+                        }
                     }
                 }
                 .animation(reduceMotion ? nil : .spring(duration: 0.32), value: workspace.page)
@@ -72,18 +90,28 @@ struct WorkspaceView: View {
 
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(workspace.result ?? workspace.selected.map { workspace.label($0) + " selected" } ?? "Point at a card and pinch")
+                    Text(workspace.result ?? workspace.selected.map { workspace.label($0) + " selected" } ?? defaultTitle)
                         .font(.headline)
                     Text(hint).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Toggle(workspace.desk || workspace.page == .audio ? "Pinch to run" : "Pinch to open", isOn: $workspace.pinchToOpen)
-                    .toggleStyle(.switch).tint(.teal)
-                    .help("Enables app launches, Safari gestures, audio and desk actions. Stops when the camera stops.")
+                if workspace.page.isCardGrid {
+                    Toggle(workspace.desk || workspace.page == .audio ? "Pinch to run" : "Pinch to open", isOn: $workspace.pinchToOpen)
+                        .toggleStyle(.switch).tint(.teal)
+                        .help("Enables app launches, Safari gestures, audio and desk actions. Stops when the camera stops.")
+                }
             }
         }
-        .padding(16).frame(minWidth: 680, minHeight: 620)
+        .padding(16).frame(minWidth: 720, minHeight: 640)
         .background(night).preferredColorScheme(.dark)
+    }
+
+    private var defaultTitle: String {
+        switch workspace.page {
+        case .office: "Office intelligence · anonymous tracking & walk-up briefing"
+        case .room: "Cross-room signal · armed presets & stretch rejection"
+        default: "Point at a card and pinch"
+        }
     }
 
     private var policyBadge: some View {
@@ -160,6 +188,12 @@ struct WorkspaceView: View {
     }
 
     private var hint: String {
+        if workspace.page == .office {
+            return "Synthetic replay demonstrates doorway counts, occupancy, chronological forecasting and local spoken briefing."
+        }
+        if workspace.page == .room {
+            return "Arm locally before triggering. Ordinary stretches and cropped frames are ignored; external devices stay simulated."
+        }
         if !workspace.pinchToOpen { return "Pinch selects. Click to run, or turn on pinch actions." }
         if workspace.page == .audio { return "System media keys require Accessibility access." }
         if workspace.page == .work { return "Safari · two fingers for scroll and tabs with assistant on." }
@@ -216,12 +250,16 @@ struct WorkspaceView: View {
                 }.font(.system(.callout, design: .monospaced).weight(.semibold))
             }.shadow(radius: 3)
             Spacer()
-            HStack(spacing: 2) {
-                ForEach(WorkspacePage.allCases, id: \.self) { page in tab(page) }
-            }.padding(4).background(.black.opacity(0.65), in: Capsule())
+            tabBar
             Label("Swipe an open hand across the centre", systemImage: "arrow.left.and.right")
                 .font(.caption.weight(.medium)).shadow(radius: 3)
         }.padding(16)
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 2) {
+            ForEach(WorkspacePage.allCases, id: \.self) { page in tab(page) }
+        }.padding(4).background(.black.opacity(0.65), in: Capsule())
     }
 
     private func tab(_ page: WorkspacePage) -> some View {
@@ -229,11 +267,291 @@ struct WorkspaceView: View {
         return Button {
             if !active { workspace.switchPage(page) }
         } label: {
-            Label(page.rawValue, systemImage: page.symbol).font(.callout.bold())
-                .padding(.horizontal, 17).padding(.vertical, 7)
+            Label(page.rawValue, systemImage: page.symbol).font(.caption.bold())
+                .padding(.horizontal, 12).padding(.vertical, 6)
                 .foregroundStyle(active ? night : .white)
                 .background(active ? frost : .clear, in: Capsule())
         }.buttonStyle(.plain)
+    }
+}
+
+// MARK: - Scene 2 · Office Intelligence & Walk-up Briefing
+
+private struct OfficeSceneView: View {
+    @ObservedObject var workspace: SpatialWorkspace
+
+    private var metrics: OfficeMetrics { workspace.officeTracker.metrics }
+    private var forecast: ForecastEvaluation { workspace.officeForecast }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("OFFICE INTELLIGENCE · SYNTHETIC REPLAY", systemImage: "building.2.fill")
+                    .font(.caption.monospaced().weight(.bold))
+                    .foregroundStyle(frost)
+                Spacer()
+                Button("Replay session") { workspace.startOfficeReplay() }
+                    .buttonStyle(.borderedProminent).tint(.teal)
+                    .disabled(workspace.officeReplayRunning)
+                Button("5s spoken briefing") { workspace.requestWalkUpBriefing() }
+                    .buttonStyle(.bordered)
+            }
+
+            HStack(spacing: 12) {
+                // Anonymous floor map
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("ANONYMOUS FLOOR PATHS (NO IDENTIFICATION)")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Canvas { context, size in
+                        let sx = size.width / 6.0
+                        let sy = size.height / 4.0
+                        // Desk zone [0..1.2, 0..1.2]
+                        let deskRect = CGRect(x: 0, y: size.height - 1.2 * sy, width: 1.2 * sx, height: 1.2 * sy)
+                        context.fill(Path(deskRect), with: .color(.teal.opacity(0.28)))
+                        context.stroke(Path(deskRect), with: .color(frost.opacity(0.7)), lineWidth: 1)
+                        context.draw(Text("DESK").font(.caption2.monospaced()).foregroundStyle(frost),
+                                     at: CGPoint(x: deskRect.midX, y: deskRect.midY))
+
+                        // Meeting room [0.5..2.8, 2.4..3.8]
+                        let meetRect = CGRect(x: 0.5 * sx, y: size.height - 3.8 * sy, width: 2.3 * sx, height: 1.4 * sy)
+                        let meetColor: Color = !metrics.coverageKnown ? .orange : (metrics.meetingRoomOccupied == true ? .mint : .white)
+                        context.fill(Path(meetRect), with: .color(meetColor.opacity(0.16)))
+                        context.stroke(Path(meetRect), with: .color(meetColor.opacity(0.6)), lineWidth: 1)
+                        let meetLabel = !metrics.coverageKnown ? "MEETING · UNKNOWN" : (metrics.meetingRoomOccupied == true ? "MEETING · OCCUPIED" : "MEETING · OPEN")
+                        context.draw(Text(meetLabel).font(.caption2.monospaced()).foregroundStyle(meetColor),
+                                     at: CGPoint(x: meetRect.midX, y: meetRect.midY))
+
+                        // Doorway line at x = 5.0m
+                        var door = Path()
+                        door.move(to: CGPoint(x: 5.0 * sx, y: 0))
+                        door.addLine(to: CGPoint(x: 5.0 * sx, y: size.height))
+                        context.stroke(door, with: .color(.orange.opacity(0.8)), style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                        context.draw(Text("DOOR").font(.caption2.monospaced()).foregroundStyle(.orange),
+                                     at: CGPoint(x: 5.35 * sx, y: 14))
+
+                        // Anonymous trails & dots
+                        for track in metrics.activeTracks {
+                            var trailPath = Path()
+                            for (idx, pt) in track.trail.enumerated() {
+                                let p = CGPoint(x: pt.x * sx, y: size.height - pt.y * sy)
+                                if idx == 0 { trailPath.move(to: p) } else { trailPath.addLine(to: p) }
+                            }
+                            context.stroke(trailPath, with: .color(frost.opacity(0.6)), lineWidth: 2)
+                            let cur = CGPoint(x: track.x * sx, y: size.height - track.y * sy)
+                            context.fill(Path(ellipseIn: CGRect(x: cur.x - 6, y: cur.y - 6, width: 12, height: 12)), with: .color(frost))
+                            context.draw(Text("#\(track.id)").font(.caption2.monospaced()).foregroundStyle(.white),
+                                         at: CGPoint(x: cur.x + 12, y: cur.y - 8))
+                        }
+                    }
+                    .frame(height: 190)
+                    .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.12)))
+                }
+                .frame(maxWidth: .infinity)
+
+                // Live counts & status
+                VStack(alignment: .leading, spacing: 8) {
+                    metricRow("Entries / Visits", "\(metrics.entries)")
+                    metricRow("Exits", "\(metrics.exits)")
+                    metricRow("Est. Occupancy", "\(metrics.currentOccupancy)")
+                    metricRow("Doorway pauses ignored", "\(metrics.doorwayPausesIgnored)")
+                    metricRow("Meeting room", !metrics.coverageKnown ? "Unknown (obscured)" : (metrics.meetingRoomOccupied == true ? "Occupied" : "Available"))
+                    metricRow("Coverage", metrics.coverageKnown ? "Visible" : "Obscured")
+                }
+                .padding(10)
+                .frame(width: 230)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            // 15-minute bins & chronological forecast comparison
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("15-MIN ARRIVAL BINS (SYNTHETIC HISTORY · n=\(forecast.evalSampleCount) eval bins)")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(forecast.unusualTrafficNow ? "UNUSUAL SPIKE (MAD)" : "NORMAL RANGE")
+                        .font(.caption2.monospaced().weight(.bold))
+                        .foregroundStyle(forecast.unusualTrafficNow ? .orange : frost)
+                }
+                HStack(alignment: .bottom, spacing: 4) {
+                    let maxBin = max(1, forecast.bins.max() ?? 1)
+                    ForEach(Array(forecast.bins.enumerated()), id: \.offset) { idx, count in
+                        let isLast = idx == forecast.bins.count - 1
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(isLast && forecast.unusualTrafficNow ? Color.orange : frost.opacity(0.75))
+                            .frame(height: max(6, CGFloat(count) / CGFloat(maxBin) * 48))
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: 52)
+                HStack(spacing: 14) {
+                    Text(String(format: "Persistence MAE: %.2f (next: %.1f)", forecast.persistenceMAE, forecast.nextPersistence))
+                    Text(String(format: "Lagged OLS MAE: %.2f (next: %.1f)", forecast.laggedRegressionMAE, forecast.nextLaggedRegression))
+                    Spacer()
+                    Text("Winner: \(forecast.winner)").foregroundStyle(frost).fontWeight(.semibold)
+                }
+                .font(.caption2.monospaced())
+            }
+            .padding(10)
+            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+
+            if let text = workspace.briefingText {
+                Text(text)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.teal.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+
+    private func metricRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).font(.caption.monospaced().weight(.semibold))
+        }
+    }
+}
+
+// MARK: - Scene 4 · Cross-Room Signal & Physical Actions
+
+private struct RoomSceneView: View {
+    @ObservedObject var workspace: SpatialWorkspace
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("CROSS-ROOM SIGNAL · ARMED PRESETS", systemImage: "figure.wave")
+                    .font(.caption.monospaced().weight(.bold))
+                    .foregroundStyle(frost)
+                Spacer()
+                if let until = workspace.armedUntil {
+                    TimelineView(.periodic(from: .now, by: 1)) { clock in
+                        let left = max(0, Int(ceil(until.timeIntervalSince(clock.date))))
+                        Text(left > 0 ? "ARMED · \(left)s" : "EXPIRED")
+                            .font(.caption.monospaced().weight(.bold))
+                            .foregroundStyle(left > 0 ? frost : .orange)
+                    }
+                } else {
+                    Text("DISARMED")
+                        .font(.caption.monospaced().weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 12) {
+                // Preset selector + local arming
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("1. SELECT & ARM ONE FIXED MAPPING (ONE-SHOT)")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Preset", selection: $workspace.selectedRoomPreset) {
+                        ForEach(RoomPreset.allCases) { preset in
+                            Text("\(preset.rawValue) [\(preset.adapterStatus)]").tag(preset)
+                        }
+                    }
+                    .labelsHidden()
+                    HStack(spacing: 8) {
+                        Button("Arm for 60s") { workspace.armSelectedRoomPreset(durationSeconds: 60) }
+                            .buttonStyle(.borderedProminent).tint(.teal)
+                        Button("Disarm") { workspace.disarmRoomPreset() }
+                            .buttonStyle(.bordered)
+                            .disabled(workspace.armedUntil == nil)
+                    }
+                    Text("High pose confidence never triggers a disarmed or expired preset. Firing disarms automatically.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+
+                // Mirrored simulated adapters
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("ADAPTER MIRROR")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Image(systemName: workspace.roomAdapter.simulatedLampOn ? "lamp.desk.fill" : "lamp.desk")
+                            .foregroundStyle(workspace.roomAdapter.simulatedLampOn ? .yellow : .secondary)
+                        Text(workspace.roomAdapter.simulatedLampLabel)
+                            .font(.caption.monospaced())
+                    }
+                    HStack {
+                        Image(systemName: "person.crop.circle.badge.clock")
+                            .foregroundStyle(frost)
+                        Text(workspace.roomAdapter.simulatedMeetingStatus)
+                            .font(.caption.monospaced())
+                    }
+                    Text("External status publishing stays disabled without explicit authorization.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            // Synthetic pose replay controls
+            VStack(alignment: .leading, spacing: 8) {
+                Text("2. SYNTHETIC POSE REPLAY (TORSO-NORMALIZED FILTER)")
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach(CrossRoomScenario.allCases) { scenario in
+                        Button(scenario.rawValue) {
+                            workspace.runCrossRoomScenario(scenario)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(workspace.crossRoomRunning)
+                    }
+                }
+                Text("Assessment: \(assessmentLabel)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(frost)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+
+            // Recent policy receipts
+            VStack(alignment: .leading, spacing: 6) {
+                Text("RECENT POLICY RECEIPTS")
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .foregroundStyle(.secondary)
+                if workspace.router.receipts.isEmpty {
+                    Text("No receipts yet.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(workspace.router.receipts.prefix(4)) { receipt in
+                        HStack(spacing: 6) {
+                            Text(receipt.status.rawValue.uppercased())
+                                .font(.caption2.monospaced().weight(.bold))
+                                .foregroundStyle(receipt.status == .executed ? frost : .orange)
+                            Text(receipt.action).font(.caption.weight(.semibold))
+                            Text("— \(receipt.reason)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Spacer()
+                            Text(receipt.mode.rawValue).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private var assessmentLabel: String {
+        switch workspace.crossRoomAssessment {
+        case .idle: "Idle"
+        case let .holding(elapsed, required): String(format: "Holding raised arm %.1fs / %.1fs", elapsed, required)
+        case let .triggered(hold, height): String(format: "Deliberate hold triggered (%.1fs, height %.2fx torso)", hold, height)
+        case .ordinaryStretchIgnored: "Ordinary stretch ignored"
+        case .rejectedCropped: "Cropped upper body rejected"
+        case .rejectedAmbiguousGroup: "Ambiguous group rejected"
+        }
     }
 }
 

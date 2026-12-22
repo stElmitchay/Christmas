@@ -48,7 +48,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var timerEnd: Date?
     @Published private(set) var timerTool: DeskTool?
 
-    // Policy router & Ghost Shield vertical slice state
+    // Policy router & Ghost Shield vertical slice state (Scene 1)
     @Published private(set) var router = ChristmasRouter()
     @Published private(set) var evidenceMode: EvidenceMode = .unverified
     @Published var selectedScenario: GhostShieldScenario = .walkA
@@ -56,12 +56,26 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var replayClock: Double = 0
     @Published private(set) var comparisonSummaries: [GhostShieldReplaySummary] = []
 
+    // Office intelligence & walk-up briefing state (Scene 2)
+    @Published private(set) var officeTracker = OfficeTracker()
+    @Published private(set) var officeForecast = OfficeForecaster.evaluate()
+    @Published private(set) var officeReplayRunning = false
+    @Published private(set) var briefingText: String?
+
+    // Cross-room signal & physical actions state (Scene 4)
+    @Published var selectedRoomPreset: RoomPreset = .lightFocus
+    @Published private(set) var roomAdapter = RoomAdapterState()
+    @Published private(set) var crossRoomAssessment: CrossRoomAssessment = .idle
+    @Published private(set) var crossRoomRunning = false
+    @Published private(set) var armedUntil: Date?
+
     var desk: Bool { page == .desk }
     var startAssistant: () -> Void = {}
     var browserCommand: (String) -> Void = { _ in }
     var interruptAssistant: () -> Void = {}
 
     let veil = DisplayVeil()
+    private let speaker = LocalBriefingSpeaker()
     private var palm: (scale: CGFloat, time: Double)?
     private var stroke = BrowserStroke()
     private var swipe = PageSwipe()
@@ -76,6 +90,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     var progress: Double { pinch.progress }
     private var watchdog: Task<Void, Never>?
     private var replayTask: Task<Void, Never>?
+    private var officeTask: Task<Void, Never>?
+    private var roomTask: Task<Void, Never>?
     private var manualSequence: UInt64 = 0
 
     private func nextManualSequence() -> UInt64 {
@@ -102,7 +118,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
     func show() {
         if window == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 740),
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 760),
                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                  backing: .buffered, defer: false)
             veil.didRestore = { [weak self] in
@@ -178,17 +194,25 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         pinchToOpen = false
         hover = nil
         status = "Camera off"
-        if !replayRunning {
+        if !replayRunning && !officeReplayRunning && !crossRoomRunning {
             evidenceMode = .unverified
         }
     }
 
-    /// Independent emergency stop: halts camera, replays, armed room controls and assistant.
+    /// Independent emergency stop: halts camera, replays, briefings, armed room controls and assistant.
     /// Deliberately preserves any active Ghost Shield veil until owner restoration.
     func emergencyStop() {
         replayTask?.cancel()
         replayTask = nil
         replayRunning = false
+        officeTask?.cancel()
+        officeTask = nil
+        officeReplayRunning = false
+        roomTask?.cancel()
+        roomTask = nil
+        crossRoomRunning = false
+        armedUntil = nil
+        speaker.stop()
         stop()
         interruptAssistant()
         let now = ProcessInfo.processInfo.systemUptime
@@ -244,6 +268,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
+    // MARK: Scene 1 · Ghost Shield synthetic replay
+
     func runComparisonDryRun() {
         evidenceMode = .synthetic
         comparisonSummaries = GhostShieldScenario.allCases.map { ChristmasRouter.replayDeterministic($0) }
@@ -284,6 +310,151 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
+    // MARK: Scene 2 · Office intelligence & walk-up briefing
+
+    func startOfficeReplay() {
+        officeTask?.cancel()
+        router.resumeFromStopped()
+        officeTracker.reset()
+        officeForecast = OfficeForecaster.evaluate(mode: .synthetic)
+        officeReplayRunning = true
+        evidenceMode = .synthetic
+        briefingText = nil
+        result = "Replaying synthetic room session (anonymous tracks)…"
+        let points = OfficeReplayScenario.syntheticSession()
+        officeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            for point in points {
+                if Task.isCancelled { break }
+                self.officeTracker.ingest(point)
+                try? await Task.sleep(for: .milliseconds(160))
+            }
+            self.officeReplayRunning = false
+            if !Task.isCancelled {
+                self.result = "Synthetic room session complete · \(self.officeTracker.metrics.entries) entries, \(self.officeTracker.metrics.exits) exits"
+            }
+        }
+    }
+
+    func requestWalkUpBriefing() {
+        router.resumeFromStopped()
+        let now = ProcessInfo.processInfo.systemUptime
+        let event = ChristmasEvent(
+            sessionID: "manual-control",
+            sequence: nextManualSequence(),
+            source: .manual,
+            mode: officeTracker.metrics.mode,
+            captureTime: now,
+            receiptTime: now,
+            expiresAt: now + 5,
+            confidence: 1.0,
+            payload: .officeBriefingRequest
+        )
+        let effect = router.ingest(event, now: now)
+        applyEffect(effect)
+    }
+
+    // MARK: Scene 4 · Cross-room signal & physical actions
+
+    func armSelectedRoomPreset(durationSeconds: Double = 60) {
+        router.resumeFromStopped()
+        let now = ProcessInfo.processInfo.systemUptime
+        let event = ChristmasEvent(
+            sessionID: "manual-control",
+            sequence: nextManualSequence(),
+            source: .manual,
+            mode: .live,
+            captureTime: now,
+            receiptTime: now,
+            expiresAt: now + 5,
+            confidence: 1.0,
+            payload: .armRoom(preset: selectedRoomPreset, armExpiresAt: now + durationSeconds)
+        )
+        _ = router.ingest(event, now: now)
+        if router.armedPreset != nil {
+            armedUntil = Date().addingTimeInterval(durationSeconds)
+            result = "Armed \(selectedRoomPreset.rawValue) for \(Int(durationSeconds))s"
+        } else {
+            result = router.receipts.first?.reason ?? "Could not arm preset"
+        }
+    }
+
+    func disarmRoomPreset() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let event = ChristmasEvent(
+            sessionID: "manual-control",
+            sequence: nextManualSequence(),
+            source: .manual,
+            mode: .live,
+            captureTime: now,
+            receiptTime: now,
+            expiresAt: now + 5,
+            confidence: 1.0,
+            payload: .disarmRoom
+        )
+        _ = router.ingest(event, now: now)
+        armedUntil = nil
+        result = "Cross-room preset disarmed"
+    }
+
+    func runCrossRoomScenario(_ scenario: CrossRoomScenario) {
+        roomTask?.cancel()
+        crossRoomRunning = true
+        crossRoomAssessment = .idle
+        evidenceMode = .synthetic
+        result = "Replaying cross-room pose: \(scenario.rawValue) (SYNTHETIC)…"
+        let samples = scenario.samples()
+        let preset = selectedRoomPreset
+        let sessionID = "room-\(UUID().uuidString.prefix(8))"
+        roomTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var detector = CrossRoomDetector()
+            var seq: UInt64 = 0
+            for sample in samples {
+                if Task.isCancelled { break }
+                let assessment = detector.update(sample)
+                self.crossRoomAssessment = assessment
+                if case let .triggered(hold, height) = assessment {
+                    seq += 1
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let event = ChristmasEvent(
+                        sessionID: sessionID,
+                        sequence: seq,
+                        source: .syntheticReplay,
+                        mode: .synthetic,
+                        captureTime: now,
+                        receiptTime: now,
+                        expiresAt: now + 2.0,
+                        confidence: 0.94,
+                        payload: .crossRoomSignal(preset: preset, holdSeconds: hold, torsoNormalizedHeight: height)
+                    )
+                    let effect = self.router.ingest(event, now: now)
+                    self.applyEffect(effect)
+                    if effect == .none, let reason = self.router.receipts.first?.reason {
+                        self.result = reason
+                    }
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(70))
+            }
+            self.crossRoomRunning = false
+            if !Task.isCancelled {
+                switch self.crossRoomAssessment {
+                case .ordinaryStretchIgnored:
+                    self.result = "Ordinary stretch ignored — no action taken (SYNTHETIC)"
+                case .rejectedCropped:
+                    self.result = "Cropped upper body rejected — no action taken (SYNTHETIC)"
+                case .rejectedAmbiguousGroup:
+                    self.result = "Ambiguous multi-person frame rejected (SYNTHETIC)"
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: Effect dispatch (owned exclusively by router output)
+
     func applyEffect(_ effect: RouterEffect) {
         switch effect {
         case .none:
@@ -292,6 +463,14 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             replayTask?.cancel()
             replayTask = nil
             replayRunning = false
+            officeTask?.cancel()
+            officeTask = nil
+            officeReplayRunning = false
+            roomTask?.cancel()
+            roomTask = nil
+            crossRoomRunning = false
+            armedUntil = nil
+            speaker.stop()
             interruptAssistant()
             stop()
             evidenceMode = mode
@@ -300,18 +479,36 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         case .restoreVeil:
             if veil.active { veil.restore() }
         case .stopAutomation:
+            speaker.stop()
+            armedUntil = nil
             stop()
             interruptAssistant()
         case let .executeRoomPreset(preset, mode):
-            if preset == .focusTimer {
+            armedUntil = nil
+            roomAdapter.lastPresetExecuted = preset
+            switch preset {
+            case .lightFocus:
+                roomAdapter.simulatedLampOn.toggle()
+                roomAdapter.simulatedLampLabel = roomAdapter.simulatedLampOn
+                    ? "Warm Focus 65% (SIMULATED)" : "Off (SIMULATED)"
+            case .meetingStatus:
+                roomAdapter.simulatedMeetingStatus = "In meeting · 30m (SIMULATED — local only)"
+            case .focusTimer:
                 timerTool = .focus
                 timerEnd = Date().addingTimeInterval(1500)
+            case .ghostShield:
+                break
             }
-            result = "\(preset.rawValue) executed (\(mode.rawValue))"
+            result = "\(preset.rawValue) executed (\(mode.rawValue)) · disarmed"
         case .speakBriefing:
-            break
+            let text = OfficeBriefing.summaryText(metrics: officeTracker.metrics, forecast: officeForecast)
+            briefingText = text
+            speaker.speak(text)
+            result = "Playing local 5s walk-up briefing"
         }
     }
+
+    // MARK: Camera & gesture workspace (Scene 3)
 
     func start() {
         guard !running else { return }
@@ -367,7 +564,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         case .desk: app.tool.rawValue
         case .audio: app.audio.title
         case .work: app.workURL.deletingPathExtension().lastPathComponent
-        case .apps: app.rawValue
+        case .apps, .office, .room: app.rawValue
         }
     }
 
@@ -392,7 +589,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func select(_ app: WorkspaceApp, open: Bool) {
-        guard !opening, !veil.active, window?.isKeyWindow == true else { return }
+        guard page.isCardGrid, !opening, !veil.active, window?.isKeyWindow == true else { return }
         selected = app
         pinch = PinchSelector()
         result = nil
@@ -445,6 +642,11 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             let pages = WorkspacePage.allCases
             let index = pages.firstIndex(of: page) ?? 0
             switchPage(pages[(index + swipe.direction + pages.count) % pages.count])
+            return
+        }
+        guard page.isCardGrid else {
+            hover = nil
+            status = "Swipe open hand to switch scenes"
             return
         }
         let target = WorkspaceApp.allCases.first { app in
