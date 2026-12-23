@@ -183,6 +183,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func clearInput(_ message: String = "Ready") {
+        handActivityTime = nil
         inputState = message
         interaction.reset()
         airControl.reset()
@@ -369,6 +370,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         camera.stop()
         stopComparison()
         running = false
+        roomObservation = nil
         frame = nil
         clearInput("Camera paused")
         selected = nil
@@ -493,6 +495,23 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     // MARK: Scene 2 · Office intelligence & walk-up briefing
+
+    private var handActivityTime: Double?
+    private var roomObservation: (time: Double, pose: CrossRoomAssessment)?
+
+    func worldState(at now: Double) -> WorldState {
+        var state = WorldState(shielded: veil.active, stopped: router.state == .stopped,
+                               replay: replayRunning || officeReplayRunning || crossRoomRunning)
+        guard running, let frame, (0..<0.45).contains(now - frame.timestamp) else { return state }
+        state.desk = frame.faceCount >= 2 ? .multiple : (frame.operatorPresent ? .occupied : .absent)
+        state.approach = officeMonitor.motion.secondsToDesk(at: now)
+        if liveBodyPoseEnabled, let roomObservation, (0..<0.45).contains(now - roomObservation.time) {
+            state.pose = roomObservation.pose
+            state.armed = (armedUntil ?? .distantPast) > Date()
+        }
+        if let handActivityTime { state.handActive = (0..<0.18).contains(now - handActivityTime) }
+        return state
+    }
 
     func startLiveOffice() {
         guard running, page == .office, !veil.active, router.state != .stopped, !officeReplayRunning else { return }
@@ -748,7 +767,10 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     func switchPage(_ destination: WorkspacePage) {
         guard !veil.active, !opening else { return }
         stopComparison()
-        if destination != .office { officeMonitor.stop() }
+        if destination != .office {
+            if !officeMonitor.keepAcrossTabs || officeMonitor.mapping { officeMonitor.stop() }
+            officeMonitor.showCamera = false
+        }
         page = destination
         // Auto-enable live Vision body pose on Room tab (or while a room preset is armed)
         liveBodyPoseEnabled = (destination == .room) || (armedUntil != nil)
@@ -939,6 +961,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         // 3. Scene 4 Live Cross-Room Body Pose (real VNDetectHumanBodyPoseRequest -> CrossRoomDetector -> Policy Router)
         if liveBodyPoseEnabled, !crossRoomRunning, let body = sample.bodyPose, router.state != .stopped {
             let assessment = liveCrossRoomDetector.update(body)
+            roomObservation = (sample.timestamp, assessment)
             crossRoomAssessment = assessment
             if case let .triggered(hold, height) = assessment {
                 let event = ChristmasEvent(
@@ -1027,6 +1050,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                                       active: intent != .idle, accessibilityGranted: accessibilityGranted)
         if case .press = intent { snap.pinchProgress = 1 }
         if case .hold = intent { snap.pinchProgress = 1 }
+        handActivityTime = preview || intent == .idle ? nil : sample.timestamp
         airSnapshot = snap
         if preview {
             inputState = "Preview · " + inputState

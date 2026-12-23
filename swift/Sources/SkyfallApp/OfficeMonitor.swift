@@ -23,6 +23,9 @@ final class OfficeMonitor: ObservableObject {
     @Published private(set) var events: [String] = []
     @Published var showCamera = false
 
+    @Published var keepAcrossTabs = false
+    private(set) var motion = DeskMotion()
+
     private var capture: OfficeCapture?
     private var timeout: Task<Void, Never>?
     private var lastFrame = 0.0
@@ -91,6 +94,8 @@ final class OfficeMonitor: ObservableObject {
         capture?.stop()
         capture = nil
         running = false
+        keepAcrossTabs = false
+        motion = DeskMotion()
         mapping = false
         showCamera = false
         frame = nil
@@ -107,6 +112,7 @@ final class OfficeMonitor: ObservableObject {
     }
 
     func resetCounts() {
+        motion = DeskMotion()
         association = OfficeAssociation()
         tracker = OfficeTracker(doorwayX: 6 * doorway, hysteresis: 0.12,
                                 stableDuration: 0.30, staleGapSeconds: 0.75,
@@ -117,6 +123,7 @@ final class OfficeMonitor: ObservableObject {
     }
 
     func toggleMapping() {
+        motion = DeskMotion()
         mapping.toggle()
         corners = []
         if mapping { showCamera = true; mapStart = ProcessInfo.processInfo.systemUptime }
@@ -169,6 +176,7 @@ final class OfficeMonitor: ObservableObject {
             }
         }
         tracker.endLiveFrame(at: sample.time, covered: calibrated && !feet.isEmpty && feet.count == sample.boxes.count)
+        motion.observe(tracker.metrics, at: sample.time)
         observed = true
         status = "\(sample.boxes.count) detected · \(tracks.count) tracked · \(Int(sample.latency * 1000)) ms"
     }

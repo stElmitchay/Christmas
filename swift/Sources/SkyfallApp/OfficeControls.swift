@@ -11,6 +11,8 @@ struct OfficeControls: View {
                 Toggle("Camera preview", isOn: $monitor.showCamera).disabled(monitor.mapping)
                 Button(monitor.mapping ? "Cancel map" : "Map floor") { monitor.toggleMapping() }
                     .disabled(monitor.frame == nil)
+                Toggle("Across tabs", isOn: $monitor.keepAcrossTabs)
+                    .help("Keep this feed active while switching tabs until stopped, minimized or closed.")
                 Spacer()
                 Text(monitor.status).font(.caption.monospaced()).lineLimit(1)
             } else {
@@ -26,7 +28,7 @@ struct OfficeControls: View {
                 Button("Start live") { workspace.startLiveOffice() }
                     .disabled(!workspace.running || workspace.officeReplayRunning || workspace.veil.active)
                     .buttonStyle(.borderedProminent).tint(.teal)
-                    .help("Uses the selected camera locally. Leave Office or press Stop to end the room session.")
+                    .help("Uses the selected camera locally. Stops on tab change unless Across tabs is enabled.")
             }
         }
         .font(.callout)

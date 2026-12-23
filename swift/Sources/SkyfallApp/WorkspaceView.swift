@@ -33,6 +33,8 @@ struct WorkspaceView: View {
                 }.buttonStyle(.borderedProminent).tint(.teal)
             }.controlSize(.large)
 
+            ContextStatus(workspace: workspace, monitor: workspace.officeMonitor)
+
             if workspace.diagnostics {
                 HStack {
                     Text(workspace.inputMetrics)
@@ -999,5 +1001,27 @@ private struct FloatingCard: View {
         .shadow(color: hovering ? frost.opacity(0.32) : .black.opacity(0.2), radius: 12, y: 4)
         .scaleEffect(hovering && !reduceMotion ? 1.045 : 1)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+    }
+}
+
+private struct ContextStatus: View {
+    @ObservedObject var workspace: SpatialWorkspace
+    @ObservedObject var monitor: OfficeMonitor
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                let advice = workspace.worldState(at: ProcessInfo.processInfo.systemUptime).advice
+                Label(advice.title, systemImage: "waveform").font(.callout).lineLimit(1).help(advice.title)
+            }
+            Spacer()
+            if monitor.running {
+                Text("Office live").font(.caption).foregroundStyle(frost)
+            }
+            if monitor.running {
+                Button("Stop office feed", systemImage: "video.fill") { monitor.stop() }
+                    .tint(.orange).controlSize(.small)
+            }
+        }
     }
 }
