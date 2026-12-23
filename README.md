@@ -61,6 +61,8 @@ With the desk camera running, open **Office**. Choose **Use desk camera** for th
 
 The header combines fresh desk, hand, room and office observations in memory. After one second of continuous calibrated tracking, it flags a possible approach within two seconds while the operator is present. The reference desk occupies the near left 1.2 × 1.2 m corner (near right with reversed entry). A track can belong to the operator. The estimate assumes straight-line motion, expires after 400 ms and never activates protection or authorizes commands. Replay pauses live advice.
 
+Hover over an approach status to see why it appeared. After half a second of continuous prediction, the status changes to **Continuing approach**. For up to two seconds, Christmas remembers whether the same track reached the desk zone or its projected path changed. Losing a track clears its history immediately. These timings are provisional and operate entirely in memory.
+
 Apple Vision supplies full-body boxes. A native motion-based baseline associates the bottom centres, expires tracks after 750 ms and confirms stable doorway sides over 300 ms. Live speech reads session counts only. Replay uses synthetic tracks and synthetic history.
 
 Run deterministic synthetic replay checks across all four scenes without live capture:

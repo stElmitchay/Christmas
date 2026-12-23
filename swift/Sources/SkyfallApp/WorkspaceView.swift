@@ -1012,13 +1012,16 @@ private struct ContextStatus: View {
         HStack(spacing: 6) {
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                 let advice = workspace.worldState(at: ProcessInfo.processInfo.systemUptime).advice
-                Label(advice.title, systemImage: "waveform").font(.callout).lineLimit(1).help(advice.title)
+                if case .motion(let observation) = advice {
+                    Label(observation.title, systemImage: "figure.walk").font(.callout)
+                        .lineLimit(1).foregroundStyle(frost).help(observation.explanation)
+                } else {
+                    Label(advice.title, systemImage: "waveform").font(.callout).lineLimit(1).help(advice.title)
+                }
             }
             Spacer()
             if monitor.running {
                 Text("Office live").font(.caption).foregroundStyle(frost)
-            }
-            if monitor.running {
                 Button("Stop office feed", systemImage: "video.fill") { monitor.stop() }
                     .tint(.orange).controlSize(.small)
             }

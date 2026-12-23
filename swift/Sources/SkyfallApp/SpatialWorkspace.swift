@@ -504,7 +504,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                                replay: replayRunning || officeReplayRunning || crossRoomRunning)
         guard running, let frame, (0..<0.45).contains(now - frame.timestamp) else { return state }
         state.desk = frame.faceCount >= 2 ? .multiple : (frame.operatorPresent ? .occupied : .absent)
-        state.approach = officeMonitor.motion.secondsToDesk(at: now)
+        state.approach = officeMonitor.motion.observation(at: now)
         if liveBodyPoseEnabled, let roomObservation, (0..<0.45).contains(now - roomObservation.time) {
             state.pose = roomObservation.pose
             state.armed = (armedUntil ?? .distantPast) > Date()
