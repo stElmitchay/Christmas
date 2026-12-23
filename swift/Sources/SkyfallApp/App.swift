@@ -1097,6 +1097,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func restoreDisplays() { workspace.restoreVeil() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        workspace.sessionAvailable = { [weak self] in
+            guard let self else { return false }
+            return self.store.snapshot.request == nil && !self.store.snapshot.paused
+        }
+        workspace.chooseTool = { [weak self] text in
+            guard let self, let real = self.driver as? RealSession,
+                  self.store.snapshot.request == nil, !self.store.snapshot.paused else { return nil }
+            let tools = AgentTool.allCases
+            guard let index = await real.rankWorkspaceTool(text, labels: tools.map(\.modelLabel)),
+                  tools.indices.contains(index), self.store.snapshot.request == nil,
+                  !self.store.snapshot.paused else { return nil }
+            return tools[index]
+        }
         workspace.browserCommand = { [weak self] command in
             guard let self, !self.workspace.veil.active,
                   let real = self.driver as? RealSession,

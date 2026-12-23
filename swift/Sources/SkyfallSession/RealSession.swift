@@ -1109,6 +1109,21 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return await warmedModelOrWaiting()
     }
 
+    /// Rank fixed local labels without reading the screen or submitting a request.
+    public func rankWorkspaceTool(_ text: String, labels: [String]) async -> Int? {
+        guard !text.isEmpty, text.utf8.count <= 240, (1...12).contains(labels.count),
+              labels.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 100 }),
+              withLock({ request == nil }), let model = await readyModel(), !Task.isCancelled else { return nil }
+        return modelWork.withLock {
+            guard !Task.isCancelled, withLock({ request == nil }),
+                  let pick = try? model.decide(labels.map { ModelElement(role: "Button", label: $0) },
+                                               task: text, shortlist: nil),
+                  let index = pick.index, labels.indices.contains(index),
+                  (0.7...1).contains(pick.p) else { return nil }
+            return index
+        }
+    }
+
     /// Decide one request on a walked tree. The rule stages run first and
     /// need no model, so an instant command never waits for one to load or
     /// for a prefill.

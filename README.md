@@ -124,3 +124,11 @@ With a mapped office feed and an occupied desk, a new approach normally prompts 
 Run `python3 experiments/train_fusion.py` from the repository root for the offline synthetic comparison. It models a narrower question of whether a private desk entry will occur in the next two seconds. The baseline requires a positive screen cue and sufficient approach probability. Logistic regression also receives simulated gaze, voice, gesture and missingness. The simulated gaze cue derives from projected motion, so it provides no independent evidence about actual gaze.
 
 Five session-grouped folds produce training probabilities across 20 sessions. Eight separate development sessions compare thresholds and omit each source in turn. The threshold sweep followed inspection of the initial result. Reports and weights stay in `runs/fusion_synthetic_*/`. Real-world performance remains unknown. The app never loads these weights.
+
+### Christmas planner
+
+With the desk camera active, open **Plan**. The planner pauses Air Control input while open. Choose a tool manually, leave the field blank for a context suggestion, or use **Start assistant** before entering a typed request. Starting the assistant uses Skyfall's existing voice settings. The planner itself uses local text selection with the installed Gemma model.
+
+Try “hide my screen”, “how busy is the office”, “start a focus timer”, “open room controls”, “train my gestures” or “show office camera”. Review the proposed effect before choosing **Confirm action**. Editing the request, closing the panel or stopping cancels the proposal. Selection can take up to 90 seconds, including model warm-up. Confirmation expires after 15 seconds. Canceling discards late responses even if local model loading continues.
+
+The planner proposes one tool at a time. The model can decline a valid paraphrase or misunderstand a request. Common English negatives are filtered, but this cannot detect every negation. Only the listed tools can be selected. The planner never submits free text for desktop execution. A live briefing requires recent Office frames and private work off. Tab changes are unavailable if they would close a running Office feed. Camera availability, concurrent requests and current tool restrictions are checked again on confirmation.

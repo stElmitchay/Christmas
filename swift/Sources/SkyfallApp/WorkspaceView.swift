@@ -1032,6 +1032,12 @@ private struct ContextStatus: View {
                 .frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
             }
             Spacer()
+            Button("Plan", systemImage: "list.bullet.rectangle") { workspace.showPlanner = true }
+                .controlSize(.small)
+                .disabled(!workspace.running)
+                .popover(isPresented: $workspace.showPlanner) {
+                    AgentPanel(workspace: workspace, planner: workspace.planner)
+                }
             Toggle("Private work", isOn: $workspace.privateWork)
                 .toggleStyle(.switch).controlSize(.small).tint(.teal)
                 .disabled(!workspace.running)

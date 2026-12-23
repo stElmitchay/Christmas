@@ -129,6 +129,16 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var armedUntil: Date?
 
     var desk: Bool { page == .desk }
+    let planner = AgentPlanner()
+    var sessionAvailable: () -> Bool = { false }
+    var chooseTool: (String) async -> AgentTool? = { _ in nil }
+    @Published var showPlanner = false {
+        didSet {
+            if showPlanner { clearInput() }
+            else { planner.request = ""; planner.clear() }
+        }
+    }
+
     var startAssistant: () -> Void = {}
     var browserCommand: (String) -> Void = { _ in }
     var interruptAssistant: () -> Void = {}
@@ -350,16 +360,19 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     // Keep Air Control running in background when window is minimized or closed;
     // explicit Stop / Stop camera / ⇧⌘⎋ halts capture cleanly.
     func windowWillClose(_ notification: Notification) {
+        showPlanner = false
         officeMonitor.stop()
         if !airControlEnabled { stop(userInitiated: false) }
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
+        showPlanner = false
         officeMonitor.stop()
         if !airControlEnabled { stop(userInitiated: false) }
     }
 
     func stop(userInitiated: Bool = true) {
+        showPlanner = false
         officeMonitor.stop()
         if userInitiated { userStoppedCamera = true }
         airControl.reset()
@@ -465,6 +478,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func startGhostShieldReplay(_ scenario: GhostShieldScenario, activateVeil: Bool) {
+        showPlanner = false
         replayTask?.cancel()
         router.resumeFromStopped()
         router.predictor.reset()
@@ -519,6 +533,33 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         return state
     }
 
+    func agentContext() -> AgentContext {
+        let now = ProcessInfo.processInfo.systemUptime
+        var state = worldState(at: now)
+        if !sessionAvailable() || opening || gestureRecorder.recording || officeMonitor.mapping || frame?.ownerMatch?.matched == false {
+            state.desk = .unknown
+        }
+        let liveCounts = officeMonitor.running && officeMonitor.live &&
+            officeMonitor.frame.map { (0...0.9).contains(now - $0.time) } == true
+        return AgentContext(state: state, liveCounts: liveCounts,
+                            timerBusy: (timerEnd ?? .distantPast) > Date(),
+                            canNavigate: !officeMonitor.running || officeMonitor.keepAcrossTabs)
+    }
+
+    func performConfirmedTool(_ tool: AgentTool) {
+        switch tool {
+        case .shield: activateManualShield()
+        case .briefing: requestWalkUpBriefing()
+        case .focus:
+            timerTool = .focus
+            timerEnd = Date().addingTimeInterval(1500)
+            result = "Focus timer started"
+        case .room: switchPage(.room)
+        case .gestures: switchPage(.train)
+        case .office: switchPage(.office)
+        }
+    }
+
     func startLiveOffice() {
         guard running, page == .office, !veil.active, router.state != .stopped, !officeReplayRunning else { return }
         briefingText = nil
@@ -527,6 +568,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func startOfficeReplay() {
+        showPlanner = false
         guard !veil.active, !officeMonitor.running else { return }
         officeMonitor.replay()
         officeTask?.cancel()
@@ -616,6 +658,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func runCrossRoomScenario(_ scenario: CrossRoomScenario) {
+        showPlanner = false
         roomTask?.cancel()
         crossRoomRunning = true
         crossRoomAssessment = .idle
@@ -994,6 +1037,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             gestureRecorder.observe(sample)
         }
 
+        guard !showPlanner else { return }
         guard running, airControlEnabled, !veil.active, router.state != .stopped,
               !gestureRecorder.recording, !opening, sample.timestamp >= inputAfter else {
             stopComparison()
