@@ -36,7 +36,7 @@ Air Control uses Apple Vision hand landmarks directly in Swift. It runs without 
 | Mission Control / App Exposé | Swipe three fingers up / down outside Christmas. |
 | Return to Christmas | Hold a spread palm steady for about 0.7 seconds. |
 
-System-wide clicks and scrolling require macOS Accessibility permission for Christmas (click **Enable Mac Control** in the top banner if prompted). Press **Shift-Command-Escape** or click **Stop** at any time to halt camera and Air Control independently.
+System-wide clicks and scrolling require macOS Accessibility permission for Christmas (choose **Check access** to request access from macOS, or quit and reopen Christmas if already allowed). Press **Shift-Command-Escape** or click **Stop** at any time to halt camera and Air Control independently.
 
 In Christmas, swipe three fingers horizontally to change pages or use the tabs. Train is preview-only.
 

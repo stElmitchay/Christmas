@@ -235,20 +235,26 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         result = "Sent \(action.rawValue)"
     }
 
+    private let pendingControl = "Waiting for macOS. If Christmas is already allowed, quit and reopen it."
+
     func refreshAccessibility() {
-        accessibilityGranted = CGPreflightPostEventAccess()
+        let allowed = CGPreflightPostEventAccess()
+        if accessibilityGranted != allowed { accessibilityGranted = allowed }
+        if allowed {
+            if inputState == "Control unavailable" { inputState = "Ready" }
+            if result == pendingControl { result = "Mac control available" }
+        } else if result == "Mac control available" {
+            result = pendingControl
+        }
     }
 
     func requestAccessibilityPermission() {
-        // Trigger native macOS Accessibility + PostEvent trust prompts without referencing non-Sendable C globals.
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
-        _ = CGRequestPostEventAccess()
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
         refreshAccessibility()
-        result = "Toggle Christmas ON in Privacy & Security → Accessibility for system-wide click & scroll"
+        if !accessibilityGranted {
+            _ = CGRequestPostEventAccess()
+            refreshAccessibility()
+        }
+        result = accessibilityGranted ? "Mac control available" : pendingControl
     }
 
     private func recallFromBackground() {
@@ -1066,7 +1072,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             snap.screenPoint = airControl.poster.currentSystemCursor ?? snap.screenPoint
         } else {
             airControl.reset()
-            inputState = "Enable Mac Control"
+            inputState = "Control unavailable"
             snap.lastAction = inputState
         }
         if !foreground {

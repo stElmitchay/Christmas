@@ -41,18 +41,17 @@ struct WorkspaceView: View {
                 }.font(.caption.monospaced()).padding(8).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            // Prominent 1-click Accessibility setup banner if macOS hasn't granted event control yet
             if !workspace.accessibilityGranted {
                 HStack(spacing: 10) {
                     Image(systemName: "hand.tap.fill").foregroundStyle(.orange)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Enable Mac Control so your hand can move the cursor, click, drag and scroll inside ANY app")
+                        Text("This session can’t send clicks or scrolls to other apps")
                             .font(.callout.weight(.semibold))
-                        Text("macOS requires Accessibility permission for Christmas to click & scroll inside Safari, Notes, Finder, etc.")
+                        Text("Already allowed Christmas? Quit and reopen it. Otherwise, follow the macOS prompt.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Enable Mac Control") {
+                    Button("Check access") {
                         workspace.requestAccessibilityPermission()
                     }
                     .buttonStyle(.borderedProminent)
@@ -61,6 +60,12 @@ struct WorkspaceView: View {
                 .padding(10)
                 .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(.orange.opacity(0.45)))
+                .task {
+                    while !Task.isCancelled && !workspace.accessibilityGranted {
+                        try? await Task.sleep(for: .seconds(1))
+                        if !Task.isCancelled { workspace.refreshAccessibility() }
+                    }
+                }
             }
 
             GeometryReader { geo in
