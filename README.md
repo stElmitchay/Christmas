@@ -97,3 +97,15 @@ The historical Maestro, TCN and geometry experiments are separate from live cont
 Run `.build/maestro/env/bin/python -I experiments/train_approach.py` from the checkout with the existing CPU PyTorch and NumPy environment. Open `report.html` inside the printed run directory. It contains all 150 synthetic development walks, an interactive timeline and the first alert from each method. The script also saves model weights, walk records and metrics locally.
 
 The 400 training walks use seed 42 and development uses seed 43. Paths include direct and diagonal entries, passers-by, stops and turns. Positions contain noise and occasional gaps. All methods receive the same visible decision frames after one second. Distance uses 2.5 m, straight-line projection uses a three-second horizon and the GRU alerts at probability 0.5. These are fixed experiment settings. The Swift demo uses its own two-second horizon. Neither the real camera nor the veil is connected to this benchmark. A two-second prediction lead is an upper bound on visible warning time.
+
+### Offline command intent experiment
+
+Use Python 3.13, torch 2.12.1, transformers 5.8.1 and safetensors 0.8.0.
+From the repository root, download the Apache-2.0 Google BERT checkpoint and run locally.
+
+```sh
+hf download google/bert_uncased_L-2_H-128_A-2 config.json vocab.txt model.safetensors --revision 30b0a37ccaaa32f332884b96992754e246e48c5f --local-dir runs/bert
+python3 experiments/train_intent.py
+```
+
+The script compares phrase rules, nearest word and character n-grams and fine-tuned BERT on synthetic transcripts. Each run saves weights, tokenizer and development errors to runs/intent_synthetic_*/. The 28 development phrases informed training choices. Reserve separate staged speech sessions for evaluation. Predictions never execute actions.
