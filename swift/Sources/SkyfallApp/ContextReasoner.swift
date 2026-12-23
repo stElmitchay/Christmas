@@ -30,6 +30,13 @@ struct ContextDecision: Identifiable {
 
 /// Computes an advisory snapshot with no access to the router or device adapters.
 enum ContextReasoner {
+    static func shouldCover(_ state: WorldState) -> Bool {
+        guard state.privateWork, state.officeMapped, state.desk == .occupied,
+              !state.shielded, !state.stopped, !state.replay,
+              case .approaching(let seconds, true) = state.approach else { return false }
+        return seconds > 0 && seconds <= 2
+    }
+
     static func evaluate(_ state: WorldState) -> ContextDecision {
         if state.shielded {
             return ContextDecision(.pause, "Shield active", "The screen is covered.",

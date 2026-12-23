@@ -135,6 +135,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private let hands = VNDetectHumanHandPoseRequest()
     private let faces = VNDetectFaceRectanglesRequest()
     private let bodyPoses = VNDetectHumanBodyPoseRequest()
+    private let deliverySlot = DispatchSemaphore(value: 1)
     private var lastPresenceCheck = 0.0
     private var lastBodyCheck = 0.0
     private var cachedFacePresent = false
@@ -212,6 +213,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
 
         let width = CGFloat(image.width)
         let height = CGFloat(image.height)
+        guard deliverySlot.wait(timeout: .now()) == .success else { return }
         var candidates: [OperatorProximityFilter.Candidate] = []
         let handler = VNImageRequestHandler(cgImage: image)
         let checkFace = (now - lastPresenceCheck >= 0.45)
@@ -312,6 +314,9 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             ownerMatch: cachedOwnerMatch,
             bodyPose: bodySample
         )
-        Task { @MainActor in deliver(frame) }
+        Task { @MainActor [deliverySlot] in
+            defer { deliverySlot.signal() }
+            deliver(frame)
+        }
     }
 }

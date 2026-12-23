@@ -59,7 +59,7 @@ With the desk camera running, open **Office**. Choose **Use desk camera** for th
 4. **Across tabs** keeps this session active when switching tabs. It defaults off, resets on stop and never carries an unfinished mapping across tabs. The header shows **Stop office feed** while running. Leaving Office normally stops the feed.
 5. **Stop feed** ends the room session. Minimizing or closing the window, pausing the desk camera, Ghost Shield and emergency stop also end it. The latest counts and up to five crossing times stay in memory. The room monitor does not save video, use face matching or upload frames.
 
-The header combines fresh desk, hand, room and office observations in memory. After one second of continuous calibrated tracking, it flags a possible approach within two seconds while the operator is present. The reference desk occupies the near left 1.2 × 1.2 m corner (near right with reversed entry). A track can belong to the operator. The estimate assumes straight-line motion, expires after 400 ms and never activates protection or authorizes commands. Replay pauses live advice.
+The header combines fresh desk, hand, room and office observations in memory. After one second of continuous calibrated tracking, it flags a possible approach within two seconds while the operator is present. The reference desk occupies the near left 1.2 × 1.2 m corner (near right with reversed entry). A track can belong to the operator. The estimate assumes straight-line motion, expires after 400 ms and is advisory by default. Replay pauses live advice.
 
 Hover over an approach status to see why it appeared. After half a second of continuous prediction, the status changes to **Continuing approach**. For up to two seconds, Christmas remembers whether the same track reached the desk zone or its projected path changed. Losing a track clears its history immediately. These timings are provisional and operate entirely in memory.
 
@@ -119,7 +119,9 @@ The script compares phrase rules, nearest word and character n-grams and fine-tu
 
 Select **Private work** while the desk camera runs to mark the session as sensitive. Stopping the desk camera resets the switch. Christmas does not inspect the screen to set it. Choose **Why?** to freeze the current recommendation and read its evidence and limitations.
 
-With a mapped office feed and an occupied desk, a new approach normally prompts observation. During private work, half a second of continued approach, an estimated arrival within one second, or a recent desk crossing prompts a privacy recommendation. Multiple faces also prompt a privacy check. Conflicting hand and room cues lead to an uncertain recommendation. These are advisory rules. Existing controllers independently enforce device permissions, arming, stop and shield behavior.
+With a mapped office feed and an occupied desk, a new approach normally prompts observation. During private work, half a second of continued approach, an estimated arrival within one second, or a recent desk crossing prompts a privacy recommendation. Multiple faces also prompt a privacy check. Conflicting hand and room cues lead to an uncertain recommendation. Existing controllers independently enforce device permissions, arming, stop and shield behavior.
+
+For a staged walk only, map the Office floor, turn on **Private work**, then explicitly enable **Auto shield**. A sustained live approach predicted within two seconds can now cover the displays once. Calibration changes, ending the Office feed or switching off private work disarm this feature. There is no guaranteed warning time. The camera can mistake your own path for an approach. The screen cover is a privacy aid, not an OS lock.
 
 Run `python3 experiments/train_fusion.py` from the repository root for the offline synthetic comparison. It models a narrower question of whether a private desk entry will occur in the next two seconds. The baseline requires a positive screen cue and sufficient approach probability. Logistic regression also receives simulated gaze, voice, gesture and missingness. The simulated gaze cue derives from projected motion, so it provides no independent evidence about actual gaze.
 
@@ -129,6 +131,34 @@ Five session-grouped folds produce training probabilities across 20 sessions. Ei
 
 With the desk camera active, open **Plan**. The planner pauses Air Control input while open. Choose a tool manually, leave the field blank for a context suggestion, or use **Start assistant** before entering a typed request. Starting the assistant uses Skyfall's existing voice settings. The planner itself uses local text selection with the installed Gemma model.
 
-Try “hide my screen”, “how busy is the office”, “start a focus timer”, “open room controls”, “train my gestures” or “show office camera”. Review the proposed effect before choosing **Confirm action**. Editing the request, closing the panel or stopping cancels the proposal. Selection can take up to 90 seconds, including model warm-up. Confirmation expires after 15 seconds. Canceling discards late responses even if local model loading continues.
+**Choose a goal** offers a private meeting, private focus or office update. Christmas skips completed steps, checks the remaining tools and proposes up to three actions. The meeting goal marks the session private, sets a simulated meeting status and starts a 25-minute focus timer. It never enables Auto shield. An office update needs an existing live feed and Private work off.
 
-The planner proposes one tool at a time. The model can decline a valid paraphrase or misunderstand a request. Common English negatives are filtered, but this cannot detect every negation. Only the listed tools can be selected. The planner never submits free text for desktop execution. A live briefing requires recent Office frames and private work off. Tab changes are unavailable if they would close a running Office feed. Camera availability, concurrent requests and current tool restrictions are checked again on confirmation.
+Try “start a focus timer then open room controls”. Separate up to three distinct requests with **then**. Other examples include “how busy is the office”, “train my gestures”, “show office camera” and “hide my screen”. For manual planning, choose a tool and use **Add another step**. Ghost Shield must come last because it stops capture.
+
+Review the whole plan before choosing **Confirm step**. Every tool must be available up front. A missing match or unavailable step rejects the entire proposal. Selection expires after 90 seconds, including model warm-up. Each step requires a separate confirmation within 15 seconds. Christmas checks the selected tab, timer state or veil after the action. For speech, it verifies that the live briefing was dispatched, not whether anyone heard it.
+
+Editing the initial request, closing the panel, stopping or canceling discards pending actions. Completed actions remain in effect. Late model responses are ignored.
+
+The model can decline a valid paraphrase or misunderstand a request. Common English negatives are filtered, but this cannot detect every negation. Only the listed tools can be selected. The planner never submits free text for desktop execution. A live briefing requires recent Office frames and private work off. Tab changes are unavailable if they would close a running Office feed. Camera availability, concurrent requests and current tool restrictions are checked again on confirmation.
+
+### Visual inspection
+
+Use only synthetic content on a staged desktop. The main display is divided into nine cells numbered left to right from the top. The target is the desktop behind Christmas. Air Control pauses while Inspect is open.
+
+1. With one operator in view, choose **Inspect → Synthetic error** to analyze a generated example without reading the desktop.
+2. For live use, start the assistant with the local Parakeet microphone active. Open **Inspect**, grant Screen Recording access if needed, then optionally calibrate by following nine orange dots. Head and pupil estimates are advisory. Closing Inspect clears the calibration.
+3. Choose **Enable one live selection**. Point with an open hand and pinch. Within eight seconds say “Explain this”, “Find the error” or “Check privacy”. Use the existing hold-to-talk shortcut if enabled. Confirm the numbered cell with the trackpad. Releasing or changing the selection does not grant capture permission.
+4. Apple Vision reads the cell locally. Some sensitive keywords suppress further processing. The keyword filter can miss secrets. Gemma can use a private temporary JPEG, removed after inference returns. A crash may leave a temporary file. Results are displayed as text only. Closing the panel discards pending results.
+
+### Demo performance
+
+Open the waveform diagnostics to see recent desk and Office delivery rates, p95 callback-to-UI processing age and gaps over 100 ms and 200 ms respectively. Gaps are not driver drop counts. Office detection targets approximately 15 Hz, falling to 8 Hz under serious thermal pressure. Each feed allows at most one delivery waiting on the UI.
+
+From the repository root run the following synthetic benchmark for decision processing only.
+
+```sh
+mkdir -p .build
+src=swift/Sources/SkyfallApp
+swiftc -O "$src"/{ChristmasPolicy,CrossRoomControl,OfficeIntelligence,WorldState,ContextReasoner}.swift experiments/profile_context.swift -o .build/profile-context
+.build/profile-context
+```

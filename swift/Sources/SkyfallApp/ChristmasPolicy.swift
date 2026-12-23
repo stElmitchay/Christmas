@@ -437,6 +437,7 @@ struct ChristmasRouter: Sendable {
             return .restoreVeil
 
         case .manualShield:
+            let reason = event.source == .roomCamera ? "Live camera privacy guard" : "Manual Ghost Shield"
             armedPreset = nil
             shieldActive = true
             shieldMode = event.mode
@@ -448,7 +449,7 @@ struct ChristmasRouter: Sendable {
                 source: event.source,
                 mode: event.mode,
                 status: .requested,
-                reason: "Manual shield requested",
+                reason: reason,
                 timestamp: now
             ))
             appendReceipt(ActionReceipt(
@@ -457,10 +458,10 @@ struct ChristmasRouter: Sendable {
                 source: event.source,
                 mode: event.mode,
                 status: .executed,
-                reason: "Displays veiled (manual)",
+                reason: "Veil dispatched · " + reason,
                 timestamp: now
             ))
-            return .activateVeil(mode: event.mode, reason: "Manual Ghost Shield", leadTime: nil)
+            return .activateVeil(mode: event.mode, reason: reason, leadTime: nil)
 
         case let .approach(x, y, trackID):
             guard state != .stopped else {

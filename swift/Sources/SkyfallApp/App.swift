@@ -1097,6 +1097,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func restoreDisplays() { workspace.restoreVeil() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        workspace.bindInspection = { [weak self] enabled in
+            guard let self, let real = self.driver as? RealSession else { return false }
+            guard enabled else { return real.routeInspectionSpeech(nil) }
+            return real.routeInspectionSpeech { [weak self] phrase in
+                Task { @MainActor in
+                    guard let self, self.workspace.canInspect else { return }
+                    self.workspace.inspection.hear(phrase)
+                }
+            }
+        }
+        workspace.inspection.describe = { [weak self] image, prompt in
+            guard let self, self.workspace.canInspect, let real = self.driver as? RealSession else { return nil }
+            return await real.describeRegion(image, prompt: prompt)
+        }
         workspace.sessionAvailable = { [weak self] in
             guard let self else { return false }
             return self.store.snapshot.request == nil && !self.store.snapshot.paused

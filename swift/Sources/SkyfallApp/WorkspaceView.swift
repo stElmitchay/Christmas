@@ -37,6 +37,14 @@ struct WorkspaceView: View {
 
             if workspace.diagnostics {
                 HStack {
+                    Text("Desk · " + (workspace.running ? workspace.deskTiming.summary : "Off"))
+                    Spacer()
+                    if workspace.officeMonitor.running {
+                        Text("Office · " + workspace.officeMonitor.timing.summary)
+                    }
+                    Text("Thermal · " + String(describing: ProcessInfo.processInfo.thermalState))
+                }.font(.caption.monospaced())
+                HStack {
                     Text(workspace.inputMetrics)
                     Spacer()
                     Text("Last · " + workspace.lastInput).foregroundStyle(frost)
@@ -1027,11 +1035,17 @@ private struct ContextStatus: View {
                     Text(snapshot.reason)
                     Text(snapshot.limit).foregroundStyle(.secondary)
                     Divider()
-                    Text("Advisory only · No action requested by this layer").font(.caption)
+                    Text("Recommendations are advisory. Separately armed protections can act.").font(.caption)
                 }
                 .frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
             }
             Spacer()
+            Button("Inspect", systemImage: "viewfinder") { workspace.showInspector = true }
+                .controlSize(.small)
+                .disabled(!workspace.running || workspace.showPlanner || workspace.gestureRecorder.recording)
+                .popover(isPresented: $workspace.showInspector) {
+                    InspectionPanel(workspace: workspace, session: workspace.inspection)
+                }
             Button("Plan", systemImage: "list.bullet.rectangle") { workspace.showPlanner = true }
                 .controlSize(.small)
                 .disabled(!workspace.running)
@@ -1041,9 +1055,15 @@ private struct ContextStatus: View {
             Toggle("Private work", isOn: $workspace.privateWork)
                 .toggleStyle(.switch).controlSize(.small).tint(.teal)
                 .disabled(!workspace.running)
-                .help("Mark this session as sensitive for advice only. Resets when the desk camera stops.")
+                .help("Mark this session as sensitive. Automatic protection requires separate opt-in. Resets when the desk camera stops.")
             if monitor.running {
-                Text("Office live").font(.caption).foregroundStyle(frost)
+                if workspace.privateWork && monitor.calibrated && !monitor.mapping {
+                    Toggle("Auto shield", isOn: $monitor.protectApproaches)
+                        .toggleStyle(.switch).controlSize(.small)
+                        .help("Cover displays on a sustained predicted approach. One use. May detect your own track.")
+                } else {
+                    Text("Office live").font(.caption).foregroundStyle(frost)
+                }
                 Button("Stop office feed", systemImage: "video.fill") { monitor.stop() }
                     .tint(.orange).controlSize(.small)
             }

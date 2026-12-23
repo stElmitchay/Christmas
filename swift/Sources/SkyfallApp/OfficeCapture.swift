@@ -18,6 +18,13 @@ final class OfficeCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private let context = CIContext()
     private let detector = VNDetectHumanRectanglesRequest()
     private let deliver: @MainActor @Sendable (OfficeFrame?) -> Void
+    private let deliverySlot = DispatchSemaphore(value: 1)
+    private var interval: Double {
+        switch ProcessInfo.processInfo.thermalState {
+        case .serious, .critical: 0.125
+        default: 0.065
+        }
+    }
     private var last = -Double.infinity
     private var stopped = false
 
@@ -71,7 +78,7 @@ final class OfficeCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard !stopped, now - last >= 0.09, let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
+        guard !stopped, now - last >= interval, let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
         let raw = CIImage(cvPixelBuffer: buffer)
         let scale = min(1, 800 / max(raw.extent.width, raw.extent.height))
         let image = raw.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -80,12 +87,12 @@ final class OfficeCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private func inspect(_ image: CGImage, time: Double) {
-        guard !stopped, time - last >= 0.09 else { return }
+        guard !stopped, time - last >= interval, deliverySlot.wait(timeout: .now()) == .success else { return }
         last = time
         let start = ProcessInfo.processInfo.systemUptime
         do {
             try VNImageRequestHandler(cgImage: image).perform([detector])
-        } catch { fail(); return }
+        } catch { deliverySlot.signal(); fail(); return }
         let boxes = (detector.results ?? []).prefix(32).compactMap { observation -> CGRect? in
             let box = observation.boundingBox
             guard observation.confidence >= 0.45, box.height >= 0.08, box.width > 0,
@@ -94,6 +101,9 @@ final class OfficeCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         let frame = OfficeFrame(time: time, image: image, boxes: boxes,
                                 latency: ProcessInfo.processInfo.systemUptime - start)
-        Task { @MainActor [deliver] in deliver(frame) }
+        Task { @MainActor [deliver, deliverySlot] in
+            defer { deliverySlot.signal() }
+            deliver(frame)
+        }
     }
 }

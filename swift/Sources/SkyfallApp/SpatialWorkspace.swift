@@ -67,6 +67,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private var frontPID: pid_t?
     private var shortcutAfter = 0.0
     private var rateStart = 0.0
+    private(set) var deskTiming = FeedTiming()
     private var framesSeen = 0
     private var trackedFrames = 0
     private var rates = "Measuring"
@@ -86,7 +87,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         didSet { walkAway.mode = awayMode }
     }
     /// Scene 1 live shoulder-surfing guard: raises Ghost Shield LIVE if a 2nd person appears in camera view.
-    @Published var privateWork = false
+    @Published var privateWork = false {
+        didSet { if !privateWork { officeMonitor.protectApproaches = false } }
+    }
     @Published var explanation: ContextDecision?
     @Published var liveBystanderShieldEnabled = false
     /// Scene 4 live cross-room body pose detector toggle.
@@ -129,6 +132,26 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var armedUntil: Date?
 
     var desk: Bool { page == .desk }
+    let inspection = InspectionSession()
+    var bindInspection: (Bool) -> Bool = { _ in false }
+    @Published var showInspector = false {
+        didSet {
+            guard oldValue != showInspector else { return }
+            clearInput()
+            inspection.reset()
+            if showInspector { inspection.refreshAccess() }
+            inspection.voiceReady = bindInspection(showInspector) && showInspector
+        }
+    }
+
+    var canInspect: Bool {
+        guard showInspector, !showPlanner, sessionAvailable(), !opening, !gestureRecorder.recording,
+              frame?.ownerMatch?.matched != false, frame?.faceCount == 1,
+              frame?.ignoredBystanderCount == 0, (frame?.foregroundHandCount ?? 2) <= 1 else { return false }
+        let state = worldState(at: ProcessInfo.processInfo.systemUptime)
+        return !state.stopped && !state.replay && !state.shielded && state.desk == .occupied
+    }
+
     let planner = AgentPlanner()
     var sessionAvailable: () -> Bool = { false }
     var chooseTool: (String) async -> AgentTool? = { _ in nil }
@@ -360,18 +383,21 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     // Keep Air Control running in background when window is minimized or closed;
     // explicit Stop / Stop camera / ⇧⌘⎋ halts capture cleanly.
     func windowWillClose(_ notification: Notification) {
+        showInspector = false
         showPlanner = false
         officeMonitor.stop()
         if !airControlEnabled { stop(userInitiated: false) }
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
+        showInspector = false
         showPlanner = false
         officeMonitor.stop()
         if !airControlEnabled { stop(userInitiated: false) }
     }
 
     func stop(userInitiated: Bool = true) {
+        showInspector = false
         showPlanner = false
         officeMonitor.stop()
         if userInitiated { userStoppedCamera = true }
@@ -432,11 +458,15 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func activateManualShield() {
+        requestShield(predicted: false)
+    }
+
+    private func requestShield(predicted: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         let event = ChristmasEvent(
             sessionID: "manual-control",
             sequence: nextManualSequence(),
-            source: .manual,
+            source: predicted ? .roomCamera : .manual,
             mode: .live,
             captureTime: now,
             receiptTime: now,
@@ -478,6 +508,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func startGhostShieldReplay(_ scenario: GhostShieldScenario, activateVeil: Bool) {
+        showInspector = false
         showPlanner = false
         replayTask?.cancel()
         router.resumeFromStopped()
@@ -541,22 +572,37 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
         let liveCounts = officeMonitor.running && officeMonitor.live &&
             officeMonitor.frame.map { (0...0.9).contains(now - $0.time) } == true
-        return AgentContext(state: state, liveCounts: liveCounts,
+        var context = AgentContext(state: state, liveCounts: liveCounts,
                             timerBusy: (timerEnd ?? .distantPast) > Date(),
                             canNavigate: !officeMonitor.running || officeMonitor.keepAcrossTabs)
+        if timerTool == .focus, (timerEnd ?? .distantPast) > Date() { context.satisfied.insert(.focus) }
+        if page == .office { context.satisfied.insert(.office) }
+        if roomAdapter.simulatedMeetingStatus.hasPrefix("In meeting") { context.satisfied.insert(.meeting) }
+        return context
     }
 
-    func performConfirmedTool(_ tool: AgentTool) {
+    func performConfirmedTool(_ tool: AgentTool) -> Bool {
         switch tool {
-        case .shield: activateManualShield()
-        case .briefing: requestWalkUpBriefing()
+        case .privacy:
+            privateWork = true
+            return privateWork
+        case .meeting:
+            roomAdapter.simulatedMeetingStatus = "In meeting (SIMULATED — local only)"
+            return roomAdapter.simulatedMeetingStatus.hasPrefix("In meeting")
+        case .shield:
+            activateManualShield()
+            return veil.active
+        case .briefing:
+            return requestWalkUpBriefing()
         case .focus:
             timerTool = .focus
             timerEnd = Date().addingTimeInterval(1500)
             result = "Focus timer started"
-        case .room: switchPage(.room)
-        case .gestures: switchPage(.train)
-        case .office: switchPage(.office)
+            return timerTool == .focus && (timerEnd ?? .distantPast) > Date()
+        case .room, .gestures, .office:
+            let target: WorkspacePage = tool == .room ? .room : (tool == .gestures ? .train : .office)
+            switchPage(target)
+            return page == target
         }
     }
 
@@ -568,6 +614,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func startOfficeReplay() {
+        showInspector = false
         showPlanner = false
         guard !veil.active, !officeMonitor.running else { return }
         officeMonitor.replay()
@@ -594,7 +641,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    func requestWalkUpBriefing() {
+    @discardableResult
+    func requestWalkUpBriefing() -> Bool {
         router.resumeFromStopped()
         let now = ProcessInfo.processInfo.systemUptime
         let event = ChristmasEvent(
@@ -610,6 +658,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         )
         let effect = router.ingest(event, now: now)
         applyEffect(effect)
+        return effect == .speakBriefing(mode: .live)
     }
 
     // MARK: Scene 4 · Cross-room signal & physical actions
@@ -658,6 +707,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func runCrossRoomScenario(_ scenario: CrossRoomScenario) {
+        showInspector = false
         showPlanner = false
         roomTask?.cancel()
         crossRoomRunning = true
@@ -776,6 +826,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     func start() {
         guard !running else { return }
         userStoppedCamera = false
+        deskTiming = FeedTiming()
         router.resumeFromStopped()
         running = true
         evidenceMode = .live
@@ -895,6 +946,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             lastAccessCheck = now
             refreshAccessibility()
         }
+        deskTiming.record(captured: sample.timestamp, received: now, gap: 0.1)
         frame = sample
         liveOperatorPalmPx = sample.operatorPalmPx
         ignoredBystanders = sample.ignoredBystanderCount
@@ -938,6 +990,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 awayCountdown = rem
                 awayOverlay.update(secondsRemaining: rem, mode: awayMode)
             case .activateAwayVeil:
+                showInspector = false
+                showPlanner = false
                 awayCountdown = nil
                 awayOverlay.hide()
                 airControl.reset()
@@ -959,6 +1013,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 result = "Owner recognised · displays unlocked automatically"
                 return
             case .lockOSNow:
+                showInspector = false
+                showPlanner = false
                 officeMonitor.stop()
                 awayCountdown = nil
                 awayOverlay.hide()
@@ -976,6 +1032,13 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
         // If veiled right now (manual, approach, or away), do not run pointer/gesture/room actions
         if veil.active { officeMonitor.stop(); stopComparison(); clearInput("Shield"); return }
+
+        if officeMonitor.protectApproaches, officeMonitor.live,
+           ContextReasoner.shouldCover(worldState(at: now)) {
+            officeMonitor.protectApproaches = false
+            requestShield(predicted: true)
+            return
+        }
 
         // 2. Scene 1 Live Shoulder-Surf / 2nd-Person Ghost Shield (requires owner click to restore)
         if liveBystanderShieldEnabled && router.state != .stopped {
@@ -1033,6 +1096,13 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
 
         if officeMonitor.running && !veil.active { officeMonitor.submitDesk(sample) }
+        if showInspector {
+            if canInspect { inspection.observe(sample) }
+            else if inspection.busy || inspection.live || inspection.calibrating || sample.faceCount > 1 {
+                showInspector = false
+            }
+            return
+        }
         if gestureRecorder.recording {
             gestureRecorder.observe(sample)
         }
