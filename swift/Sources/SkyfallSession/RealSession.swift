@@ -891,7 +891,31 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    private var inspectionHandler: (@Sendable (String) -> Void)?
+    private var ignoreSpeechUntil = 0.0
+
+    public func routeInspectionSpeech(_ handler: (@Sendable (String) -> Void)?) -> Bool {
+        withLock {
+            if handler != nil {
+                guard request == nil, heldFragment == nil, micEnabled, voiceFeeder != nil else { return false }
+                speculativeJob?.task.cancel()
+                speculativeJob = nil
+            } else if inspectionHandler != nil {
+                ignoreSpeechUntil = uptimeMs() + 1500
+            }
+            inspectionHandler = handler
+            return true
+        }
+    }
+
     private func handleVoiceEvent(_ event: VoicePipelineEvent) {
+        let (inspection, mutedUntil) = withLock { (inspectionHandler, ignoreSpeechUntil) }
+        if let inspection {
+            if case let .final(text, _, _) = event, text.utf8.count <= 80 { inspection(text) }
+            return
+        }
+        if uptimeMs() < mutedUntil { return }
+        if case let .final(_, _, startedAt) = event, startedAt < mutedUntil { return }
         switch event {
         case .activity(let speaking):
             if speaking {
