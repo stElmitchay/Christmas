@@ -86,7 +86,9 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         didSet { walkAway.mode = awayMode }
     }
     /// Scene 1 live shoulder-surfing guard: raises Ghost Shield LIVE if a 2nd person appears in camera view.
-    @Published var privateWork = false
+    @Published var privateWork = false {
+        didSet { if !privateWork { officeMonitor.protectApproaches = false } }
+    }
     @Published var explanation: ContextDecision?
     @Published var liveBystanderShieldEnabled = false
     /// Scene 4 live cross-room body pose detector toggle.
@@ -432,11 +434,15 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func activateManualShield() {
+        requestShield(predicted: false)
+    }
+
+    private func requestShield(predicted: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         let event = ChristmasEvent(
             sessionID: "manual-control",
             sequence: nextManualSequence(),
-            source: .manual,
+            source: predicted ? .roomCamera : .manual,
             mode: .live,
             captureTime: now,
             receiptTime: now,
@@ -983,6 +989,13 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
 
         // If veiled right now (manual, approach, or away), do not run pointer/gesture/room actions
         if veil.active { officeMonitor.stop(); stopComparison(); clearInput("Shield"); return }
+
+        if officeMonitor.protectApproaches, officeMonitor.live,
+           ContextReasoner.shouldCover(worldState(at: now)) {
+            officeMonitor.protectApproaches = false
+            requestShield(predicted: true)
+            return
+        }
 
         // 2. Scene 1 Live Shoulder-Surf / 2nd-Person Ghost Shield (requires owner click to restore)
         if liveBystanderShieldEnabled && router.state != .stopped {

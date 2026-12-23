@@ -1041,9 +1041,15 @@ private struct ContextStatus: View {
             Toggle("Private work", isOn: $workspace.privateWork)
                 .toggleStyle(.switch).controlSize(.small).tint(.teal)
                 .disabled(!workspace.running)
-                .help("Mark this session as sensitive for advice only. Resets when the desk camera stops.")
+                .help("Mark this session as sensitive. Automatic protection requires separate opt-in. Resets when the desk camera stops.")
             if monitor.running {
-                Text("Office live").font(.caption).foregroundStyle(frost)
+                if workspace.privateWork && monitor.calibrated && !monitor.mapping {
+                    Toggle("Auto shield", isOn: $monitor.protectApproaches)
+                        .toggleStyle(.switch).controlSize(.small)
+                        .help("Cover displays on a sustained predicted approach. One use. May detect your own track.")
+                } else {
+                    Text("Office live").font(.caption).foregroundStyle(frost)
+                }
                 Button("Stop office feed", systemImage: "video.fill") { monitor.stop() }
                     .tint(.orange).controlSize(.small)
             }

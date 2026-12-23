@@ -23,6 +23,7 @@ final class OfficeMonitor: ObservableObject {
     @Published private(set) var events: [String] = []
     @Published var showCamera = false
 
+    @Published var protectApproaches = false
     @Published var keepAcrossTabs = false
     private(set) var motion = DeskMotion()
 
@@ -94,6 +95,7 @@ final class OfficeMonitor: ObservableObject {
         capture?.stop()
         capture = nil
         running = false
+        protectApproaches = false
         keepAcrossTabs = false
         motion = DeskMotion()
         mapping = false
@@ -112,6 +114,7 @@ final class OfficeMonitor: ObservableObject {
     }
 
     func resetCounts() {
+        protectApproaches = false
         motion = DeskMotion()
         association = OfficeAssociation()
         tracker = OfficeTracker(doorwayX: 6 * doorway, hysteresis: 0.12,
@@ -123,6 +126,7 @@ final class OfficeMonitor: ObservableObject {
     }
 
     func toggleMapping() {
+        protectApproaches = false
         motion = DeskMotion()
         mapping.toggle()
         corners = []
