@@ -1008,18 +1008,34 @@ private struct ContextStatus: View {
     @ObservedObject var workspace: SpatialWorkspace
     @ObservedObject var monitor: OfficeMonitor
 
+
     var body: some View {
         HStack(spacing: 6) {
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-                let advice = workspace.worldState(at: ProcessInfo.processInfo.systemUptime).advice
-                if case .motion(let observation) = advice {
-                    Label(observation.title, systemImage: "figure.walk").font(.callout)
-                        .lineLimit(1).foregroundStyle(frost).help(observation.explanation)
-                } else {
-                    Label(advice.title, systemImage: "waveform").font(.callout).lineLimit(1).help(advice.title)
+                let state = workspace.worldState(at: ProcessInfo.processInfo.systemUptime)
+                let decision = ContextReasoner.evaluate(state)
+                Label(decision.title, systemImage: decision.icon)
+                    .font(.callout).foregroundStyle(decision.goal == .privacy ? Color.orange : frost)
+                    .lineLimit(1).help(decision.reason)
+                Button("Why?") { workspace.explanation = decision }
+                    .controlSize(.small)
+            }
+            .popover(item: $workspace.explanation) { snapshot in
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Decision at selection").font(.caption).foregroundStyle(.secondary)
+                    Label(snapshot.title, systemImage: snapshot.icon).font(.headline)
+                    Text(snapshot.reason)
+                    Text(snapshot.limit).foregroundStyle(.secondary)
+                    Divider()
+                    Text("Advisory only · No action requested by this layer").font(.caption)
                 }
+                .frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
             }
             Spacer()
+            Toggle("Private work", isOn: $workspace.privateWork)
+                .toggleStyle(.switch).controlSize(.small).tint(.teal)
+                .disabled(!workspace.running)
+                .help("Mark this session as sensitive for advice only. Resets when the desk camera stops.")
             if monitor.running {
                 Text("Office live").font(.caption).foregroundStyle(frost)
                 Button("Stop office feed", systemImage: "video.fill") { monitor.stop() }

@@ -86,6 +86,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         didSet { walkAway.mode = awayMode }
     }
     /// Scene 1 live shoulder-surfing guard: raises Ghost Shield LIVE if a 2nd person appears in camera view.
+    @Published var privateWork = false
+    @Published var explanation: ContextDecision?
     @Published var liveBystanderShieldEnabled = false
     /// Scene 4 live cross-room body pose detector toggle.
     @Published var liveBodyPoseEnabled = false {
@@ -370,6 +372,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         camera.stop()
         stopComparison()
         running = false
+        privateWork = false
+        explanation = nil
         roomObservation = nil
         frame = nil
         clearInput("Camera paused")
@@ -504,6 +508,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                                replay: replayRunning || officeReplayRunning || crossRoomRunning)
         guard running, let frame, (0..<0.45).contains(now - frame.timestamp) else { return state }
         state.desk = frame.faceCount >= 2 ? .multiple : (frame.operatorPresent ? .occupied : .absent)
+        state.privateWork = privateWork
+        state.officeMapped = officeMonitor.running && officeMonitor.calibrated && !officeMonitor.mapping
         state.approach = officeMonitor.motion.observation(at: now)
         if liveBodyPoseEnabled, let roomObservation, (0..<0.45).contains(now - roomObservation.time) {
             state.pose = roomObservation.pose

@@ -114,3 +114,13 @@ python3 experiments/train_intent.py
 ```
 
 The script compares phrase rules, nearest word and character n-grams and fine-tuned BERT on synthetic transcripts. Each run saves weights, tokenizer and development errors to runs/intent_synthetic_*/. The 28 development phrases informed training choices. Reserve separate staged speech sessions for evaluation. Predictions never execute actions.
+
+### Context reasoning
+
+Select **Private work** while the desk camera runs to mark the session as sensitive. Stopping the desk camera resets the switch. Christmas does not inspect the screen to set it. Choose **Why?** to freeze the current recommendation and read its evidence and limitations.
+
+With a mapped office feed and an occupied desk, a new approach normally prompts observation. During private work, half a second of continued approach, an estimated arrival within one second, or a recent desk crossing prompts a privacy recommendation. Multiple faces also prompt a privacy check. Conflicting hand and room cues lead to an uncertain recommendation. These are advisory rules. Existing controllers independently enforce device permissions, arming, stop and shield behavior.
+
+Run `python3 experiments/train_fusion.py` from the repository root for the offline synthetic comparison. It models a narrower question of whether a private desk entry will occur in the next two seconds. The baseline requires a positive screen cue and sufficient approach probability. Logistic regression also receives simulated gaze, voice, gesture and missingness. The simulated gaze cue derives from projected motion, so it provides no independent evidence about actual gaze.
+
+Five session-grouped folds produce training probabilities across 20 sessions. Eight separate development sessions compare thresholds and omit each source in turn. The threshold sweep followed inspection of the initial result. Reports and weights stay in `runs/fusion_synthetic_*/`. Real-world performance remains unknown. The app never loads these weights.

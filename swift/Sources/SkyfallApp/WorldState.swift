@@ -97,28 +97,6 @@ struct DeskMotion {
 /// Advisory only. No action or permission is produced by this layer.
 struct WorldState {
     enum Desk { case unknown, absent, occupied, multiple }
-    enum Advice: Equatable {
-        case shielded, stopped, replay, unavailable, multiple, away
-        case motion(DeskMotion.Observation)
-        case ambiguousPose, roomSignal, hand, observing
-
-        var title: String {
-            switch self {
-            case .shielded: "Shield active"
-            case .stopped: "Automation stopped"
-            case .replay: "Replay · live advice paused"
-            case .unavailable: "Waiting for desk camera"
-            case .multiple: "Privacy check · multiple faces"
-            case .away: "Operator out of view"
-            case .motion(let observation): observation.title
-            case .ambiguousPose: "Room signal ambiguous"
-            case .roomSignal: "Room signal · armed"
-            case .hand: "Hand control active"
-            case .observing: "Operator in view"
-            }
-        }
-    }
-
     var shielded = false
     var stopped = false
     var replay = false
@@ -128,23 +106,6 @@ struct WorldState {
     var armed = false
     var handActive = false
 
-    var advice: Advice {
-        if shielded { return .shielded }
-        if stopped { return .stopped }
-        if replay { return .replay }
-        switch desk {
-        case .unknown: return .unavailable
-        case .multiple: return .multiple
-        case .absent: return .away
-        case .occupied: break
-        }
-        if let approach, case .approaching = approach { return .motion(approach) }
-        switch pose {
-        case .rejectedAmbiguousGroup, .rejectedCropped: return .ambiguousPose
-        case .holding, .triggered: if armed { return .roomSignal }
-        default: break
-        }
-        if let approach { return .motion(approach) }
-        return handActive ? .hand : .observing
-    }
+    var privateWork = false
+    var officeMapped = false
 }
