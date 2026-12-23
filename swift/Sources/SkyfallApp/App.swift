@@ -1094,11 +1094,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let workspace = SpatialWorkspace()
 
     @objc private func showWorkspace() { workspace.show() }
-    @objc private func restoreDisplays() { workspace.veil.restore() }
+    @objc private func restoreDisplays() { workspace.restoreVeil() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        workspace.browserCommand = { [weak self] command in
+        workspace.sessionAvailable = { [weak self] in
+            guard let self else { return false }
+            return self.store.snapshot.request == nil && !self.store.snapshot.paused
+        }
+        workspace.chooseTool = { [weak self] text in
             guard let self, let real = self.driver as? RealSession,
+                  self.store.snapshot.request == nil, !self.store.snapshot.paused else { return nil }
+            let tools = AgentTool.allCases
+            guard let index = await real.rankWorkspaceTool(text, labels: tools.map(\.modelLabel)),
+                  tools.indices.contains(index), self.store.snapshot.request == nil,
+                  !self.store.snapshot.paused else { return nil }
+            return tools[index]
+        }
+        workspace.browserCommand = { [weak self] command in
+            guard let self, !self.workspace.veil.active,
+                  let real = self.driver as? RealSession,
                   self.store.snapshot.request == nil, !self.store.snapshot.paused,
                   NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Safari" else { return }
             real.submitRequest(command, previewOnly: !real.liveMode)
@@ -1106,7 +1120,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workspace.interruptAssistant = { [weak self] in
             if self?.store.snapshot.request != nil { self?.session?.globalStop() }
         }
+        workspace.confirmAssistant = { [weak self] in
+            self?.confirmAction()
+        }
         workspace.startAssistant = { [weak self] in self?.startAssistant() }
+        installGlobalMonitor()
         if !demo && !focusTest && !autopilot && requestText == nil {
             installMenuBar()
             workspace.show()
@@ -1348,13 +1366,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func submitRequest(_ text: String) {
+        guard !workspace.veil.active else { return }
         if let real = driver as? RealSession {
             real.submitRequest(text)
         }
     }
 
     private func stopRequest() {
-        workspace.stop()
+        workspace.emergencyStop()
         session?.globalStop()
     }
 
@@ -1497,6 +1516,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Global Esc double-tap
 
     private func installGlobalMonitor() {
+        guard globalMonitor == nil && localMonitor == nil else { return }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             MainActor.assumeIsolated {
                 self?.handleHoldToTalk(event)
@@ -1564,6 +1584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Restore displays", action: #selector(restoreDisplays), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Christmas workspace", action: #selector(showWorkspace), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Stop automation (⇧⌘⎋)", action: #selector(menuStop), keyEquivalent: "").target = self
         menu.addItem(.separator())
         if workspace.assistantStarted {
             menu.addItem(withTitle: "Show/Hide bar", action: #selector(toggleBar), keyEquivalent: "").target = self

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Christmas · Ghost Shield</title>
+<style>
+body{margin:5vh auto;padding:0 5%;max-width:900px;background:#0c1822;color:#e3eff5;font:16px/1.5 system-ui}
+small{color:#7be4cd;letter-spacing:.16em}h1{font-size:clamp(30px,5vw,48px);line-height:1.1;margin:.4em 0}
+section{background:#132737;padding:20px;border-radius:16px;margin:20px 0;overflow:auto}
+table{width:100%;text-align:right;border-collapse:collapse}th,td{padding:10px 6px;border-bottom:1px solid #304557;white-space:nowrap}td:first-child,th:first-child{text-align:left}
+p,th{color:#b4cbd6}select,button{font:inherit;border:0;padding:8px 14px;border-radius:8px;background:#234257;color:white}button{cursor:pointer}
+input,svg{width:100%;accent-color:#76e8d0}#summary{display:flex;gap:20px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+</style>
+<small>CHRISTMAS　 /　 GHOST SHIELD　 /　 SYNTHETIC DEV</small>
+<h1>When would the screen hide?</h1>
+<p>150 simulated walks. Each method sees the past second and gets one alert per walk. Lead time starts at prediction. Camera and display latency are excluded.</p>
+<section><table><thead><tr><th>Method</th><th>≥ 2 s early</th><th>Missed</th><th>False alerts</th><th>Median lead</th><th>Mean timing error</th></tr></thead><tbody id="scores"></tbody></table></section>
+<section>
+<select id="walk" aria-label="Walk"></select>
+<button id="mistake">Next GRU mistake</button>
+<p id="outcome"></p>
+<svg viewBox="0 0 800 350" aria-label="Top view of a desk and observed path">
+<defs><pattern id="grid" width="100" height="100" patternUnits="userSpaceOnUse" x="40" y="25"><path d="M100 0H0V100" stroke="#274357" fill="none"/></pattern></defs>
+<rect width="800" height="350" fill="url(#grid)"/>
+<rect x="40" y="125" width="100" height="100" fill="#285d59" stroke="#76e8d0"/>
+<text x="64" y="180" fill="white">DESK</text>
+<g id="trace"></g></svg>
+<input type="range" min="0" value="0" id="frame" aria-label="Replay time">
+<div id="summary"></div>
+</section>
+<p>Drag the timeline to reveal the observations. One grid square is one metre. The view follows longer turns. The first alert stays marked even when someone later stops or turns away.</p>
+<script>
+const {rows,metrics}=DATA_HERE;
+const methods=['zone','velocity','gru'], names=['Distance','Straight line','GRU'], colors=['#ffc480','#97beff','#76e8d0'];
+const el=id=>document.getElementById(id), frame=el('frame'), walk=el('walk');
+methods.forEach((m,i)=>{
+ const d=metrics[m];
+ el('scores').innerHTML+='<tr><td style="color:'+colors[i]+'">'+names[i]+'</td><td>'+d.at_least_2s+'/'+d.approaches+'</td><td>'+d.misses+'</td><td>'+d.false_alerts+'/'+d.negative_walks+'</td><td>'+d.median_alert_lead_s+' s</td><td>'+(d.eta_mae_s===null?'—':d.eta_mae_s+' s')+'</td></tr>';
+});
+rows.forEach((r,i)=>walk.add(new Option('Walk '+(i+1)+' · '+r.kind,i)));
+function draw(){
+ const r=rows[+walk.value], k=+frame.value, path=r.path.slice(0,k+1);
+ const xy=([x,y])=>[40+x*100,225-y*100];
+ const [x,y]=xy(path[k]);
+ const top=Math.min(0,y-30),h=Math.max(350,y+30)-top;
+ document.querySelector('svg').setAttribute('viewBox',[0,top,800,h].join(' '));
+ document.querySelector('rect').setAttribute('y',top);
+ document.querySelector('rect').setAttribute('height',h);
+ let trace='<polyline fill="none" stroke="#a2b4c3" stroke-width="3" points="'+path.map(xy).join(' ')+'"/><circle cx="'+x+'" cy="'+y+'" r="6" fill="white"/>';
+ let summary=(k/10).toFixed(1)+' s';
+ methods.forEach((m,i)=>{
+  const at=r.alerts[m]?.[0],fired=at<=k/10;
+  if(fired){
+   const [a,b]=xy(r.path[Math.round(at*10)]);
+   trace+='<circle cx="'+a+'" cy="'+b+'" r="'+(10+5*i)+'" stroke="'+colors[i]+'" stroke-width="3" fill="none"/>';
+  }
+  summary+='<span style="color:'+colors[i]+'">'+names[i]+' · '+(fired?at+' s':'—')+'</span>';
+ });
+ el('trace').innerHTML=trace;
+ el('summary').innerHTML=summary;
+}
+function selectWalk(){
+ const r=rows[+walk.value];
+ frame.max=r.path.length-1; frame.value=frame.max;
+ el('outcome').textContent=r.entry===null?'Stayed outside the desk. Every alert here is false.':'Entered at '+r.entry+' s. Target warning by '+(r.entry-2).toFixed(1)+' s.';
+ draw();
+}
+el('mistake').onclick=()=>{
+ for(let i=1;i<=rows.length;i++){
+  const j=(+walk.value+i)%rows.length,r=rows[j];
+  if(r.entry===null?r.alerts.gru:!r.alerts.gru||r.entry-r.alerts.gru[0]<1.99999){walk.value=j;selectWalk();break}
+ }
+};
+walk.onchange=selectWalk; frame.oninput=draw; selectWalk();
+</script>
+</html>

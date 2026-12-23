@@ -1,0 +1,5 @@
+swift/**/*.swift linguist-detectable=true
+experiments/**/*.py linguist-detectable=true
+scripts/**/*.sh linguist-detectable=true
+bench/** linguist-vendored
+tests/fixtures/** linguist-vendored
