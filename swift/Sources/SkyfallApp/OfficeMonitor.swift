@@ -27,6 +27,7 @@ final class OfficeMonitor: ObservableObject {
     @Published var keepAcrossTabs = false
     private(set) var motion = DeskMotion()
 
+    private(set) var timing = FeedTiming()
     private var capture: OfficeCapture?
     private var timeout: Task<Void, Never>?
     private var lastFrame = 0.0
@@ -53,6 +54,7 @@ final class OfficeMonitor: ObservableObject {
         guard selected.isEmpty || sources.contains(where: { $0.id == selected }) else { return }
         session = UUID()
         let token = session
+        timing = FeedTiming()
         live = true
         running = true
         floor = nil
@@ -152,6 +154,7 @@ final class OfficeMonitor: ObservableObject {
 
     private func accept(_ sample: OfficeFrame) {
         guard sample.time >= lastFrame, ProcessInfo.processInfo.systemUptime - sample.time < 0.9 else { return }
+        timing.record(captured: sample.time, received: ProcessInfo.processInfo.systemUptime, gap: 0.2)
         frame = sample
         lastFrame = sample.time
         if mapping && sample.time - mapStart > 90 { toggleMapping(); showCamera = false }

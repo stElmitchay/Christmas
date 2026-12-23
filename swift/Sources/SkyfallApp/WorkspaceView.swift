@@ -37,6 +37,14 @@ struct WorkspaceView: View {
 
             if workspace.diagnostics {
                 HStack {
+                    Text("Desk · " + (workspace.running ? workspace.deskTiming.summary : "Off"))
+                    Spacer()
+                    if workspace.officeMonitor.running {
+                        Text("Office · " + workspace.officeMonitor.timing.summary)
+                    }
+                    Text("Thermal · " + String(describing: ProcessInfo.processInfo.thermalState))
+                }.font(.caption.monospaced())
+                HStack {
                     Text(workspace.inputMetrics)
                     Spacer()
                     Text("Last · " + workspace.lastInput).foregroundStyle(frost)
@@ -1027,7 +1035,7 @@ private struct ContextStatus: View {
                     Text(snapshot.reason)
                     Text(snapshot.limit).foregroundStyle(.secondary)
                     Divider()
-                    Text("Advisory only · No action requested by this layer").font(.caption)
+                    Text("Recommendations are advisory. Separately armed protections can act.").font(.caption)
                 }
                 .frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
             }

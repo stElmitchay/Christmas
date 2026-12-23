@@ -69,9 +69,10 @@ struct DeskMotion {
         }
         timestamp = time
         var current: [Int: Path] = [:]
+        current.reserveCapacity(metrics.activeTracks.count)
         for track in metrics.activeTracks where track.lastSeen == time {
             guard (0...6).contains(track.x), (0...4).contains(track.y) else { continue }
-            var path = paths[track.id] ?? Path()
+            var path = paths.removeValue(forKey: track.id) ?? Path()
             path.observe(track, at: time)
             current[track.id] = path
         }
@@ -81,16 +82,23 @@ struct DeskMotion {
     func observation(at now: Double) -> Observation? {
         guard let timestamp, (0...0.4).contains(now - timestamp) else { return nil }
         // A current prediction takes priority over a recently resolved path.
-        let approaching = paths.values.compactMap { path -> (arrival: Double, start: Double)? in
-            guard let arrival = path.arrival, arrival > now, let start = path.started else { return nil }
-            return (arrival, start)
-        }.min { ($0.arrival, $0.start) < ($1.arrival, $1.start) }
-        if let approaching {
-            return .approaching(seconds: approaching.arrival - now, continuing: timestamp - approaching.start >= 0.5)
+        var earliest = (arrival: Double.infinity, start: Double.infinity)
+        var recent: (event: Observation, time: Double)?
+        for path in paths.values {
+            if let arrival = path.arrival, arrival > now, let start = path.started,
+               (arrival, start) < earliest {
+                earliest = (arrival, start)
+            }
+            if let outcome = path.outcome, (now - outcome.time < 2),
+               outcome.time > (recent?.time ?? -.infinity) ||
+               (outcome.time == recent?.time && outcome.event == .reached) {
+                recent = outcome
+            }
         }
-        return paths.values.compactMap(\.outcome)
-            .filter { now - $0.time < 2 }
-            .max { ($0.time, $0.event == .reached ? 1 : 0) < ($1.time, $1.event == .reached ? 1 : 0) }?.event
+        if earliest.arrival.isFinite {
+            return .approaching(seconds: earliest.arrival - now, continuing: timestamp - earliest.start >= 0.5)
+        }
+        return recent?.event
     }
 }
 

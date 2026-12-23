@@ -42,6 +42,7 @@ final class InspectionSession: ObservableObject {
     @Published var calibrating = false
     @Published var live = false
     @Published var voiceReady = false
+    @Published var screenAllowed = false
     private var calibration: [GazeSample] = []
     private var target: OverlayPanel?
     private var deadline = 0.0
@@ -52,6 +53,10 @@ final class InspectionSession: ObservableObject {
     private var work: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     var describe: (CGImage, String) async -> String? = { _,_ in nil }
+
+    func refreshAccess() {
+        screenAllowed = CGPreflightScreenCaptureAccess()
+    }
 
     func reset() {
         work?.cancel()
@@ -259,8 +264,15 @@ struct InspectionPanel: View {
                     Text(session.intent?.rawValue ?? "No speech match")
                 }.font(.caption.monospaced())
             }
-            if !CGPreflightScreenCaptureAccess() {
-                Button("Request Screen Recording access") { _ = CGRequestScreenCaptureAccess() }
+            if !session.screenAllowed {
+                Button("Request Screen Recording access") {
+                    _ = CGRequestScreenCaptureAccess()
+                    session.refreshAccess()
+                }
+            }
+            if let gaze = session.gaze, let selected = session.selected, gaze != selected {
+                Text("Gaze differs from pinch. Confirm only if the numbered cell is correct.")
+                    .font(.caption).foregroundStyle(.orange)
             }
             if session.calibrating {
                 Button("Cancel calibration") { session.reset() }
@@ -268,7 +280,7 @@ struct InspectionPanel: View {
                 Button("Enable one live selection") {
                     session.live = true
                     session.message = "Open your fingers, then pinch. Say Explain this, Find the error or Check privacy."
-                }.disabled(session.busy || !session.voiceReady || !workspace.canInspect || !CGPreflightScreenCaptureAccess())
+                }.disabled(session.busy || !session.voiceReady || !workspace.canInspect || !session.screenAllowed)
             } else if let cell = session.selected, let intent = session.intent {
                 Button("Capture cell \(cell.index+1) · \(intent.rawValue)") { session.run(in: workspace, example: false) }
                     .disabled(!workspace.canInspect)

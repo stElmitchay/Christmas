@@ -67,6 +67,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     private var frontPID: pid_t?
     private var shortcutAfter = 0.0
     private var rateStart = 0.0
+    private(set) var deskTiming = FeedTiming()
     private var framesSeen = 0
     private var trackedFrames = 0
     private var rates = "Measuring"
@@ -138,6 +139,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             guard oldValue != showInspector else { return }
             clearInput()
             inspection.reset()
+            if showInspector { inspection.refreshAccess() }
             inspection.voiceReady = bindInspection(showInspector) && showInspector
         }
     }
@@ -824,6 +826,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     func start() {
         guard !running else { return }
         userStoppedCamera = false
+        deskTiming = FeedTiming()
         router.resumeFromStopped()
         running = true
         evidenceMode = .live
@@ -943,6 +946,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
             lastAccessCheck = now
             refreshAccessibility()
         }
+        deskTiming.record(captured: sample.timestamp, received: now, gap: 0.1)
         frame = sample
         liveOperatorPalmPx = sample.operatorPalmPx
         ignoredBystanders = sample.ignoredBystanderCount
