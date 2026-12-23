@@ -207,12 +207,24 @@ fi
 
 sign_args=(--force --sign "${sign_identity:--}")
 if [[ -n "$sign_identity" ]]; then
-	sign_args+=(--options runtime --timestamp=none)
+	# Hardened Runtime library validation requires an Apple-issued Team ID
+	# chain; self-signed local dev certs have no Team ID, so AMFI rejects
+	# dlopen() of our own bundled dylibs (sherpa-onnx, LiteRT) if --options
+	# runtime is set. Keep Hardened Runtime + entitlements strictly for
+	# Apple-issued identities (and scripts/sign_app.sh release builds), while
+	# still signing the bundle and embedded dylibs with the persistent local
+	# identity so TCC grants survive rebuilds.
+	dylib_sign_args=(--force --sign "$sign_identity" --timestamp=none)
+	sign_args+=(--timestamp=none)
+	if [[ "$sign_identity" != "$local_identity" ]]; then
+		dylib_sign_args+=(--options runtime)
+		sign_args+=(--options runtime)
+		[[ -f "$entitlements" ]] && sign_args+=(--entitlements "$entitlements")
+	fi
 	for dylib in "$app"/Contents/Frameworks/*.dylib; do
 		[[ -f "$dylib" ]] || continue
-		codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$dylib"
+		codesign "${dylib_sign_args[@]}" "$dylib"
 	done
-	[[ -f "$entitlements" ]] && sign_args+=(--entitlements "$entitlements")
 fi
 codesign "${sign_args[@]}" "$app"
 codesign --verify --verbose=1 "$app"

@@ -865,7 +865,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func voiceLoadError(_ error: Error) -> String {
         switch voiceEngineKind {
         case .parakeet:
-            return "voice stack unavailable (sherpa-onnx dylib, Parakeet model or Silero VAD missing)"
+            let detail = String(describing: error)
+                .replacingOccurrences(of: NSHomeDirectory(), with: "~")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !detail.isEmpty else {
+                return "voice stack unavailable (sherpa-onnx dylib, Parakeet model or Silero VAD missing)"
+            }
+            return "voice stack unavailable (\(detail))"
         case .appleSpeechAnalyzer:
             return "Apple speech unavailable (\(error))"
         }
