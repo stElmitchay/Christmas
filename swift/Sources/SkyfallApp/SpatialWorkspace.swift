@@ -546,17 +546,22 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                             canNavigate: !officeMonitor.running || officeMonitor.keepAcrossTabs)
     }
 
-    func performConfirmedTool(_ tool: AgentTool) {
+    func performConfirmedTool(_ tool: AgentTool) -> Bool {
         switch tool {
-        case .shield: activateManualShield()
-        case .briefing: requestWalkUpBriefing()
+        case .shield:
+            activateManualShield()
+            return veil.active
+        case .briefing:
+            return requestWalkUpBriefing()
         case .focus:
             timerTool = .focus
             timerEnd = Date().addingTimeInterval(1500)
             result = "Focus timer started"
-        case .room: switchPage(.room)
-        case .gestures: switchPage(.train)
-        case .office: switchPage(.office)
+            return timerTool == .focus && (timerEnd ?? .distantPast) > Date()
+        case .room, .gestures, .office:
+            let target: WorkspacePage = tool == .room ? .room : (tool == .gestures ? .train : .office)
+            switchPage(target)
+            return page == target
         }
     }
 
@@ -594,7 +599,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    func requestWalkUpBriefing() {
+    @discardableResult
+    func requestWalkUpBriefing() -> Bool {
         router.resumeFromStopped()
         let now = ProcessInfo.processInfo.systemUptime
         let event = ChristmasEvent(
@@ -610,6 +616,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         )
         let effect = router.ingest(event, now: now)
         applyEffect(effect)
+        return effect == .speakBriefing(mode: .live)
     }
 
     // MARK: Scene 4 · Cross-room signal & physical actions

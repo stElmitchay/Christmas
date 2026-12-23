@@ -68,35 +68,63 @@ struct AgentContext: Equatable {
     }
 }
 
+struct AgentPlan {
+    let tools: [AgentTool]
+
+    init?(_ tools: [AgentTool], in context: AgentContext) {
+        guard (1...3).contains(tools.count), Set(tools).count == tools.count,
+              !tools.dropLast().contains(.shield),
+              tools.allSatisfy(context.available.contains) else { return nil }
+        self.tools = tools
+    }
+
+    static func clauses(_ request: String) -> [String]? {
+        guard AgentTool.accepts(request) else { return nil }
+        let parts = request.lowercased()
+            .replacingOccurrences(of: #"\s*,?\s*\b(?:and\s+)?then\b\s*"#, with: "\n", options: .regularExpression)
+            .components(separatedBy: "\n")
+        guard parts.count <= 3, parts.allSatisfy(AgentTool.accepts) else { return nil }
+        return parts
+    }
+}
+
 @MainActor
 final class AgentPlanner: ObservableObject {
     @Published var request = "" {
         didSet { if request != oldValue { clear() } }
     }
-    @Published private(set) var proposal: AgentTool?
+    @Published private(set) var plan: AgentPlan?
+    @Published private(set) var completed = 0
     @Published private(set) var status = "Enter a request or use the current context."
     private var original: AgentContext?
     private var pending: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
     private var deadline = ContinuousClock.now
+    private var confirmAfter = ContinuousClock.now
 
     func clear(_ message: String = "Ready to plan") {
         pending?.cancel()
         expiry?.cancel()
         pending = nil
         expiry = nil
-        proposal = nil
+        plan = nil
+        completed = 0
         original = nil
         status = message
     }
 
-    func select(_ tool: AgentTool, in context: AgentContext, source: String) {
-        guard context.available.contains(tool) else {
-            clear("This tool is unavailable in the current context.")
-            return
-        }
+    func append(_ tool: AgentTool, in context: AgentContext) {
+        let tools = (plan?.tools ?? []) + [tool]
+        guard completed == 0, let next = AgentPlan(tools, in: context) else { return }
+        request = ""
+        clear()
+        preview(next, in: context, source: "Manual plan")
+    }
+
+    private func preview(_ proposed: AgentPlan, in context: AgentContext, source: String) {
         original = context
-        proposal = tool
+        confirmAfter = .now
+        plan = proposed
         status = source
         expire(after: 15)
     }
@@ -105,29 +133,40 @@ final class AgentPlanner: ObservableObject {
         clear()
         let context = workspace.agentContext()
         let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !context.available.isEmpty else { status = "Wait for a single operator and live desk view."; return }
-        guard text.isEmpty || AgentTool.accepts(text) else {
-            status = "Use one short, affirmative request."
-            return
-        }
-        guard text.isEmpty || workspace.assistantStarted else { status = "Start assistant for typed requests."; return }
-        status = "Selecting a local tool…"
-        expire(after: 90)
-        pending = Task { [weak self, weak workspace] in
-            guard let workspace else { return }
-            let selected: AgentTool?
-            if text.isEmpty {
-                selected = context.suggestion
-            } else {
-                selected = await workspace.chooseTool(text)
-            }
-            guard let self, !Task.isCancelled else { return }
-            guard context == workspace.agentContext() else { clear("Context changed. Plan again."); return }
-            guard let selected, context.available.contains(selected) else {
-                clear("No suitable tool available. Nothing will run.")
+        guard !context.available.isEmpty else { status = "No tools available in this context."; return }
+        if text.isEmpty {
+            guard let tool = context.suggestion, let proposed = AgentPlan([tool], in: context) else {
+                status = "No suggested action. Choose a tool manually."
                 return
             }
-            select(selected, in: context, source: text.isEmpty ? "Suggested by current context" : "Suggested by local Gemma")
+            preview(proposed, in: context, source: "Suggested by current context")
+            return
+        }
+        guard let clauses = AgentPlan.clauses(text) else {
+            status = "Use up to three short, affirmative requests separated by “then”."
+            return
+        }
+        guard workspace.assistantStarted else { status = "Start assistant for typed requests."; return }
+        expire(after: 90)
+        pending = Task { [weak self, weak workspace] in
+            guard let self, let workspace, !Task.isCancelled else { return }
+            var tools: [AgentTool] = []
+            for (index, clause) in clauses.enumerated() {
+                status = "Planning step \(index + 1) of \(clauses.count)…"
+                let choice = await workspace.chooseTool(clause)
+                guard !Task.isCancelled else { return }
+                guard context == workspace.agentContext(), ContinuousClock.now < deadline else {
+                    clear("Context changed or time expired. Plan again.")
+                    return
+                }
+                guard let choice else { clear("No match for step \(index + 1). Nothing ran."); return }
+                tools.append(choice)
+            }
+            guard let proposed = AgentPlan(tools, in: context) else {
+                clear("Use distinct available tools and put Ghost Shield last. Nothing ran.")
+                return
+            }
+            preview(proposed, in: context, source: "Suggested by local Gemma")
         }
     }
 
@@ -136,17 +175,41 @@ final class AgentPlanner: ObservableObject {
         deadline = .now.advanced(by: .seconds(seconds))
         expiry = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
-            if !Task.isCancelled { self?.clear("Request expired. Plan again.") }
+            if !Task.isCancelled { self?.clear("Remaining actions expired. Plan again.") }
         }
     }
 
-    func confirm(in workspace: SpatialWorkspace) {
-        guard let tool = proposal, let original, ContinuousClock.now < deadline,
-              original == workspace.agentContext(), original.available.contains(tool),
-              NSApp.isActive else { clear("Context changed. Plan again."); return }
-        clear()
-        workspace.showPlanner = false
-        workspace.performConfirmedTool(tool)
+    func confirm(step: Int, in workspace: SpatialWorkspace) {
+        guard completed == step, ContinuousClock.now >= confirmAfter else { return }
+        guard let plan, plan.tools.indices.contains(step),
+              workspace.showPlanner, NSApp.isActive, ContinuousClock.now < deadline,
+              let original, original == workspace.agentContext(),
+              original.available.contains(plan.tools[step]) else {
+            clear("Context changed or plan expired. Remaining actions canceled.")
+            return
+        }
+        let tool = plan.tools[step]
+        guard workspace.performConfirmedTool(tool) else {
+            clear("Could not verify step \(step + 1). Remaining actions canceled.")
+            return
+        }
+        // Shield activation stops capture and dismisses the planner synchronously.
+        guard workspace.showPlanner else { return }
+        if step + 1 == plan.tools.count {
+            workspace.showPlanner = false
+            return
+        }
+        let next = workspace.agentContext()
+        guard next.privateWork == original.privateWork, next.goal == original.goal,
+              plan.tools.dropFirst(step + 1).allSatisfy(next.available.contains) else {
+            clear("Context changed after step \(step + 1). Remaining actions canceled.")
+            return
+        }
+        self.original = next
+        confirmAfter = .now.advanced(by: .milliseconds(600))
+        completed += 1
+        status = tool == .briefing ? "Briefing queued for speech" : "Step \(completed) verified"
+        expire(after: 15)
     }
 }
 
@@ -157,32 +220,43 @@ struct AgentPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Christmas planner").font(.headline)
-            TextField("Try “start a focus timer”", text: $planner.request)
+            TextField("Start a focus timer then open room controls", text: $planner.request)
                 .onSubmit { planner.propose(in: workspace) }
+                .disabled(planner.completed > 0)
             Text(planner.status).font(.callout).foregroundStyle(.secondary)
-            if let tool = planner.proposal {
-                Label(tool.rawValue, systemImage: "arrow.right.circle").font(.headline)
-                Text(tool.effect)
-                Button("Confirm action") { planner.confirm(in: workspace) }.buttonStyle(.borderedProminent)
+            if let plan = planner.plan {
+                let step = planner.completed
+                ForEach(plan.tools.indices, id: \.self) { index in
+                    let tool = plan.tools[index]
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label(tool.rawValue, systemImage: index < step ? "checkmark.circle.fill" : "\(index + 1).circle")
+                            .font(.headline)
+                        Text(tool.effect).font(.callout).foregroundStyle(.secondary)
+                    }
+                    .opacity(index < step ? 0.55 : 1)
+                }
+                Button("Confirm step \(step + 1) of \(plan.tools.count)") {
+                    planner.confirm(step: step, in: workspace)
+                }.buttonStyle(.borderedProminent).id(step)
             } else {
                 Button(planner.request.isEmpty ? "Suggest from context" : "Plan with Gemma") {
                     planner.propose(in: workspace)
                 }
             }
-            Menu("Choose a tool manually") {
-                ForEach(AgentTool.allCases, id: \.self) { tool in
-                    Button(tool.rawValue) {
-                        planner.request = ""
-                        planner.clear()
-                        planner.select(tool, in: workspace.agentContext(), source: "Selected manually")
+            if planner.plan == nil || (planner.completed == 0 && planner.request.isEmpty) {
+                let tools = planner.plan?.tools ?? []
+                Menu(tools.isEmpty ? "Choose a tool manually" : "Add another step") {
+                    ForEach(AgentTool.allCases, id: \.self) { tool in
+                        Button(tool.rawValue) { planner.append(tool, in: workspace.agentContext()) }
+                            .disabled(AgentPlan(tools + [tool], in: workspace.agentContext()) == nil)
                     }
-                    .disabled(!workspace.agentContext().available.contains(tool))
                 }
+                .disabled(tools.count == 3 || tools.last == .shield)
             }
             Divider()
-            Text("One action per confirmation · Expires after 15 seconds").font(.caption)
-            Button("Cancel") { workspace.showPlanner = false }
+            Text("Confirm each step within 15 seconds. Cancel leaves completed actions in place.").font(.caption)
+            Button(planner.completed == 0 ? "Cancel" : "Cancel remaining steps") { workspace.showPlanner = false }
         }
-        .frame(width: 340, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
+        .frame(width: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
     }
 }
