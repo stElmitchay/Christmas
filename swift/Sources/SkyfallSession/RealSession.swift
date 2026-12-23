@@ -1109,7 +1109,33 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return await warmedModelOrWaiting()
     }
 
-    /// Rank fixed local labels without reading the screen or submitting a request.
+    /// One selected crop, no screen walk, no execution route.
+    public func describeRegion(_ image: CGImage, prompt: String) async -> String? {
+        guard image.width > 0, image.height > 0, image.width <= 2048, image.height <= 4096,
+              !prompt.isEmpty, prompt.utf8.count <= 500, withLock({ request == nil }),
+              let model = await readyModel(), !Task.isCancelled else { return nil }
+        return modelWork.withLock {
+            guard !Task.isCancelled, withLock({ request == nil }),
+                  let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [:])
+            else { return nil }
+            let files = FileManager.default
+            let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            do {
+                try files.createDirectory(at: folder, withIntermediateDirectories: false,
+                                          attributes: [.posixPermissions: 0o700])
+                defer { try? files.removeItem(at: folder) }
+                let url = folder.appendingPathComponent("region.jpg")
+                try jpeg.write(to: url, options: .withoutOverwriting)
+                try Task.checkCancellation()
+                let answer = try model.answer(image: url, question: prompt).text
+                guard !answer.isEmpty, answer.utf8.count <= 4096,
+                      !answer.unicodeScalars.contains(where: { $0.value < 32 && $0.value != 10 }) else { return nil }
+                return answer
+            } catch { return nil }
+        }
+    }
+
+ without reading the screen or submitting a request.
     public func rankWorkspaceTool(_ text: String, labels: [String]) async -> Int? {
         guard !text.isEmpty, text.utf8.count <= 240, (1...12).contains(labels.count),
               labels.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 100 }),
