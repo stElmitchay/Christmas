@@ -8,6 +8,9 @@ enum AgentTool: String, CaseIterable, Sendable {
     case gestures = "Open gesture training"
     case office = "Show office camera controls"
 
+    case privacy = "Mark work private"
+    case meeting = "Set meeting status (simulated)"
+
     var modelLabel: String {
         switch self {
         case .shield: "Hide my screen with Ghost Shield"
@@ -27,6 +30,8 @@ enum AgentTool: String, CaseIterable, Sendable {
 
     var effect: String {
         switch self {
+        case .privacy: "Flags the session as sensitive. Automatic cover requires separate opt-in."
+        case .meeting: "Shows In meeting in Room only. No external status is sent."
         case .shield: "Covers displays and pauses capture. Owner verification is required to restore."
         case .briefing: "Reads current session counts aloud through the Mac."
         case .focus: "Starts the desk timer. No applications or settings change."
@@ -41,16 +46,20 @@ struct AgentContext: Equatable {
     let goal: ContextDecision.Goal
     let available: Set<AgentTool>
     let privateWork: Bool
+    var satisfied: Set<AgentTool> = []
 
     init(state: WorldState, liveCounts: Bool, timerBusy: Bool, canNavigate: Bool) {
         goal = ContextReasoner.evaluate(state).goal
         privateWork = state.privateWork
+        if privateWork { satisfied.insert(.privacy) }
         guard !state.stopped, !state.shielded, !state.replay, state.desk == .occupied else {
             available = []
             return
         }
         var choices: Set<AgentTool> = [.shield]
         if goal != .privacy && goal != .wait {
+            if !privateWork { choices.insert(.privacy) }
+            choices.insert(.meeting)
             if canNavigate { choices.formUnion([.office, .gestures, .room]) }
             if !timerBusy { choices.insert(.focus) }
             if liveCounts && !privateWork { choices.insert(.briefing) }
@@ -68,6 +77,22 @@ struct AgentContext: Equatable {
     }
 }
 
+enum DemoGoal: String, CaseIterable {
+    case meeting = "Prepare me for a private meeting"
+    case focus = "Help me focus privately"
+    case office = "Catch me up on the office"
+
+    func remaining(in context: AgentContext) -> [AgentTool] {
+        let required: [AgentTool]
+        switch self {
+        case .meeting: required = [.privacy, .meeting, .focus]
+        case .focus: required = [.privacy, .focus]
+        case .office: required = [.office, .briefing]
+        }
+        return required.filter { !context.satisfied.contains($0) }
+    }
+}
+
 struct AgentPlan {
     let tools: [AgentTool]
 
@@ -75,6 +100,7 @@ struct AgentPlan {
         guard (1...3).contains(tools.count), Set(tools).count == tools.count,
               !tools.dropLast().contains(.shield),
               tools.allSatisfy(context.available.contains) else { return nil }
+        if let privacy = tools.firstIndex(of: .privacy), tools[privacy...].contains(.briefing) { return nil }
         self.tools = tools
     }
 
@@ -129,6 +155,18 @@ final class AgentPlanner: ObservableObject {
         expire(after: 15)
     }
 
+    func pursue(_ goal: DemoGoal, in context: AgentContext) {
+        clear()
+        let steps = goal.remaining(in: context)
+        guard !steps.isEmpty else { status = "This goal is already satisfied."; return }
+        guard let proposed = AgentPlan(steps, in: context) else {
+            status = goal == .office ? "Start a live Office feed and turn off Private work first." :
+                "Goal unavailable. Check the timer, privacy cues and operator presence."
+            return
+        }
+        preview(proposed, in: context, source: goal.rawValue)
+    }
+
     func propose(in workspace: SpatialWorkspace) {
         clear()
         let context = workspace.agentContext()
@@ -144,6 +182,10 @@ final class AgentPlanner: ObservableObject {
         }
         guard let clauses = AgentPlan.clauses(text) else {
             status = "Use up to three short, affirmative requests separated by “then”."
+            return
+        }
+        if let goal = DemoGoal.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(text) == .orderedSame }) {
+            pursue(goal, in: context)
             return
         }
         guard workspace.assistantStarted else { status = "Start assistant for typed requests."; return }
@@ -200,7 +242,7 @@ final class AgentPlanner: ObservableObject {
             return
         }
         let next = workspace.agentContext()
-        guard next.privateWork == original.privateWork, next.goal == original.goal,
+        guard (tool == .privacy ? next.privateWork : next.privateWork == original.privateWork), next.goal == original.goal,
               plan.tools.dropFirst(step + 1).allSatisfy(next.available.contains) else {
             clear("Context changed after step \(step + 1). Remaining actions canceled.")
             return
@@ -223,6 +265,16 @@ struct AgentPanel: View {
             TextField("Start a focus timer then open room controls", text: $planner.request)
                 .onSubmit { planner.propose(in: workspace) }
                 .disabled(planner.completed > 0)
+            if planner.plan == nil {
+                Menu("Choose a goal") {
+                    ForEach(DemoGoal.allCases, id: \.self) { goal in
+                        Button(goal.rawValue) {
+                            planner.request = goal.rawValue
+                            planner.pursue(goal, in: workspace.agentContext())
+                        }
+                    }
+                }
+            }
             Text(planner.status).font(.callout).foregroundStyle(.secondary)
             if let plan = planner.plan {
                 let step = planner.completed

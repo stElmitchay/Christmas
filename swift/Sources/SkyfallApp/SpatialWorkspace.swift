@@ -547,13 +547,23 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
         let liveCounts = officeMonitor.running && officeMonitor.live &&
             officeMonitor.frame.map { (0...0.9).contains(now - $0.time) } == true
-        return AgentContext(state: state, liveCounts: liveCounts,
+        var context = AgentContext(state: state, liveCounts: liveCounts,
                             timerBusy: (timerEnd ?? .distantPast) > Date(),
                             canNavigate: !officeMonitor.running || officeMonitor.keepAcrossTabs)
+        if timerTool == .focus, (timerEnd ?? .distantPast) > Date() { context.satisfied.insert(.focus) }
+        if page == .office { context.satisfied.insert(.office) }
+        if roomAdapter.simulatedMeetingStatus.hasPrefix("In meeting") { context.satisfied.insert(.meeting) }
+        return context
     }
 
     func performConfirmedTool(_ tool: AgentTool) -> Bool {
         switch tool {
+        case .privacy:
+            privateWork = true
+            return privateWork
+        case .meeting:
+            roomAdapter.simulatedMeetingStatus = "In meeting (SIMULATED — local only)"
+            return roomAdapter.simulatedMeetingStatus.hasPrefix("In meeting")
         case .shield:
             activateManualShield()
             return veil.active
