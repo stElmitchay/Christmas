@@ -897,7 +897,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public func routeInspectionSpeech(_ handler: (@Sendable (String) -> Void)?) -> Bool {
         withLock {
             if handler != nil {
-                guard request == nil, heldFragment == nil, micEnabled, voiceFeeder != nil else { return false }
+                guard request == nil, heldFragment == nil, micEnabled, voiceFeeder != nil, voiceEngineKind == .parakeet else { return false }
                 speculativeJob?.task.cancel()
                 speculativeJob = nil
             } else if inspectionHandler != nil {
@@ -1159,7 +1159,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
- without reading the screen or submitting a request.
+    /// Rank fixed local labels without reading the screen or submitting a request.
     public func rankWorkspaceTool(_ text: String, labels: [String]) async -> Int? {
         guard !text.isEmpty, text.utf8.count <= 240, (1...12).contains(labels.count),
               labels.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 100 }),

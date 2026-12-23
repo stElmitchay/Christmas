@@ -1032,6 +1032,12 @@ private struct ContextStatus: View {
                 .frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
             }
             Spacer()
+            Button("Inspect", systemImage: "viewfinder") { workspace.showInspector = true }
+                .controlSize(.small)
+                .disabled(!workspace.running || workspace.showPlanner || workspace.gestureRecorder.recording)
+                .popover(isPresented: $workspace.showInspector) {
+                    InspectionPanel(workspace: workspace, session: workspace.inspection)
+                }
             Button("Plan", systemImage: "list.bullet.rectangle") { workspace.showPlanner = true }
                 .controlSize(.small)
                 .disabled(!workspace.running)

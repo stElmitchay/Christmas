@@ -164,3 +164,129 @@ final class InspectionSession: ObservableObject {
         message = intent == nil ? "Unknown request. No capture." : "Review the selected region and confirm."
     }
 }
+
+extension InspectionSession {
+    func run(in workspace: SpatialWorkspace, example: Bool) {
+        guard !busy, !calibrating, workspace.canInspect else { return }
+        let cell = selected
+        let question = example ? InspectionIntent.error : intent
+        guard let question, example || (live && voiceReady && cell != nil &&
+            ProcessInfo.processInfo.systemUptime < deadline) else {
+            discard()
+            message = "Select a cell and speak again."
+            return
+        }
+        busy = true
+        live = false
+        discard()
+        message = "Reading locally…"
+        work = Task { [weak self, weak workspace] in
+            guard let self, let workspace, !Task.isCancelled else { return }
+            defer {
+                if !Task.isCancelled {
+                    busy = false
+                    timeout?.cancel()
+                }
+            }
+            guard workspace.canInspect else { message = "Inspection canceled."; return }
+            do {
+                let image: CGImage
+                if example, let demo = VisualInspection.example() {
+                    image = demo
+                } else if !example, let cell {
+                    image = try await VisualInspection.screen(cell)
+                } else { throw VisualInspection.Failure.unavailable }
+                guard !Task.isCancelled, workspace.canInspect else { return }
+                let summary = try await VisualInspection.summary(image)
+                guard !Task.isCancelled, workspace.canInspect else { return }
+                let prefix = example ? "Synthetic · " : "Selected cell · "
+                message = prefix + summary
+                guard !summary.hasPrefix("Possible sensitive") else { return }
+                if summary.contains("division by zero") && question == .error {
+                    message = prefix + summary + " The divisor must be nonzero."
+                    return
+                }
+                if let answer = await describe(image, question.prompt), !Task.isCancelled, workspace.canInspect {
+                    message = prefix + "Gemma suggestion · " + answer
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                message = "Inspection unavailable. Check the display and Screen Recording permission."
+            }
+        }
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(90))
+            guard !Task.isCancelled, let self else { return }
+            work?.cancel()
+            busy = false
+            message = "Inspection timed out. Late results will be discarded."
+        }
+    }
+}
+
+struct InspectionPanel: View {
+    @ObservedObject var workspace: SpatialWorkspace
+    @ObservedObject var session: InspectionSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Inspect a region").font(.headline)
+            Text("Main display · Christmas windows excluded. Pinch a cell, speak, then confirm. Use staged content only.")
+                .font(.callout)
+            HStack {
+                Button("Synthetic error") { session.run(in: workspace, example: true) }
+                Button("Calibrate gaze") { session.calibrate() }
+            }.disabled(session.busy || session.calibrating || !workspace.canInspect)
+            HStack {
+                Grid(horizontalSpacing: 3, verticalSpacing: 3) {
+                    ForEach(0..<3, id: \.self) { row in
+                        GridRow {
+                            ForEach(0..<3, id: \.self) { col in
+                                let index = row * 3 + col
+                                Text(String(index+1))
+                                    .frame(width: 48, height: 30)
+                                    .background(session.selected?.index == index ? Color.teal :
+                                        session.pointer?.index == index ? Color.blue : Color.gray.opacity(0.22),
+                                        in: RoundedRectangle(cornerRadius: 5))
+                            }
+                        }
+                    }
+                }
+                VStack(alignment: .leading) {
+                    Text("Head   " + cellName(session.head))
+                    Text("Gaze   " + cellName(session.gaze))
+                    Text("Pinch  " + cellName(session.selected))
+                    Text(session.intent?.rawValue ?? "No speech match")
+                }.font(.caption.monospaced())
+            }
+            if !CGPreflightScreenCaptureAccess() {
+                Button("Request Screen Recording access") { _ = CGRequestScreenCaptureAccess() }
+            }
+            if session.calibrating {
+                Button("Cancel calibration") { session.reset() }
+            } else if !session.live {
+                Button("Enable one live selection") {
+                    session.live = true
+                    session.message = "Open your fingers, then pinch. Say Explain this, Find the error or Check privacy."
+                }.disabled(session.busy || !session.voiceReady || !workspace.canInspect || !CGPreflightScreenCaptureAccess())
+            } else if let cell = session.selected, let intent = session.intent {
+                Button("Capture cell \(cell.index+1) · \(intent.rawValue)") { session.run(in: workspace, example: false) }
+                    .disabled(!workspace.canInspect)
+            }
+            if !session.voiceReady {
+                Text("Start the assistant with the local Parakeet microphone, then reopen Inspect for live use.")
+                    .font(.caption)
+            }
+            ScrollView { Text(verbatim: session.message).frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(height: 84)
+            Text("Local analysis only. Gemma uses a temporary crop. Results cannot run commands.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Close") { workspace.showInspector = false }
+        }
+        .frame(width: 360).padding()
+    }
+
+    private func cellName(_ cell: ScreenCell?) -> String {
+        cell.map { String($0.index+1) } ?? "—"
+    }
+}

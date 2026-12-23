@@ -131,6 +131,25 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var armedUntil: Date?
 
     var desk: Bool { page == .desk }
+    let inspection = InspectionSession()
+    var bindInspection: (Bool) -> Bool = { _ in false }
+    @Published var showInspector = false {
+        didSet {
+            guard oldValue != showInspector else { return }
+            clearInput()
+            inspection.reset()
+            inspection.voiceReady = bindInspection(showInspector) && showInspector
+        }
+    }
+
+    var canInspect: Bool {
+        guard showInspector, !showPlanner, sessionAvailable(), !opening, !gestureRecorder.recording,
+              frame?.ownerMatch?.matched != false, frame?.faceCount == 1,
+              frame?.ignoredBystanderCount == 0, (frame?.foregroundHandCount ?? 2) <= 1 else { return false }
+        let state = worldState(at: ProcessInfo.processInfo.systemUptime)
+        return !state.stopped && !state.replay && !state.shielded && state.desk == .occupied
+    }
+
     let planner = AgentPlanner()
     var sessionAvailable: () -> Bool = { false }
     var chooseTool: (String) async -> AgentTool? = { _ in nil }
@@ -362,18 +381,21 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     // Keep Air Control running in background when window is minimized or closed;
     // explicit Stop / Stop camera / ⇧⌘⎋ halts capture cleanly.
     func windowWillClose(_ notification: Notification) {
+        showInspector = false
         showPlanner = false
         officeMonitor.stop()
         if !airControlEnabled { stop(userInitiated: false) }
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
+        showInspector = false
         showPlanner = false
         officeMonitor.stop()
         if !airControlEnabled { stop(userInitiated: false) }
     }
 
     func stop(userInitiated: Bool = true) {
+        showInspector = false
         showPlanner = false
         officeMonitor.stop()
         if userInitiated { userStoppedCamera = true }
@@ -484,6 +506,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func startGhostShieldReplay(_ scenario: GhostShieldScenario, activateVeil: Bool) {
+        showInspector = false
         showPlanner = false
         replayTask?.cancel()
         router.resumeFromStopped()
@@ -589,6 +612,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func startOfficeReplay() {
+        showInspector = false
         showPlanner = false
         guard !veil.active, !officeMonitor.running else { return }
         officeMonitor.replay()
@@ -681,6 +705,7 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func runCrossRoomScenario(_ scenario: CrossRoomScenario) {
+        showInspector = false
         showPlanner = false
         roomTask?.cancel()
         crossRoomRunning = true
@@ -961,6 +986,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 awayCountdown = rem
                 awayOverlay.update(secondsRemaining: rem, mode: awayMode)
             case .activateAwayVeil:
+                showInspector = false
+                showPlanner = false
                 awayCountdown = nil
                 awayOverlay.hide()
                 airControl.reset()
@@ -982,6 +1009,8 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
                 result = "Owner recognised · displays unlocked automatically"
                 return
             case .lockOSNow:
+                showInspector = false
+                showPlanner = false
                 officeMonitor.stop()
                 awayCountdown = nil
                 awayOverlay.hide()
@@ -1063,6 +1092,13 @@ final class SpatialWorkspace: NSObject, ObservableObject, NSWindowDelegate {
         }
 
         if officeMonitor.running && !veil.active { officeMonitor.submitDesk(sample) }
+        if showInspector {
+            if canInspect { inspection.observe(sample) }
+            else if inspection.busy || inspection.live || inspection.calibrating || sample.faceCount > 1 {
+                showInspector = false
+            }
+            return
+        }
         if gestureRecorder.recording {
             gestureRecorder.observe(sample)
         }
